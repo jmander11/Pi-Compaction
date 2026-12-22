@@ -103,13 +103,19 @@ objectives, constraints, directives and decisions are carried forward even when 
 
 | Reply | What happens |
 |---|---|
-| All five sections, and an objective that says something | Used |
+| All five sections, and no tool call | Used |
+| Some of the sections, no tool call | Kept, and the missing ones are asked for once, by name and with what belongs in them. A section that was left out is one the model has not thought about, so the question makes it think. What comes back is put in its place. If it is still missing, or the follow-up fails, is cut off or calls a tool, the first reply is used as it is |
+| Text without any of the headings | Asked again once, because an ordinary answer ("OK, I will go on") would replace the whole history. After that, any text of at least 200 characters is used. The limit only has to keep such answers out: the shortest summaries of short real sessions had about 1,200 characters |
 | A tool call | Never run. The model gets a result saying so and is asked again, twice at most. This extends the cached turn |
-| Sections missing | Told what is missing and asked again, within the same two tries |
+| Nothing, or less than those 200 characters | Asked again, within the same two tries |
 | Cut off at its limit (16,384 tokens, reasoning included) | Never used. Asked once more with twice the limit, or at least a quarter more when the window is nearly full. This may exceed the `maxTokens` in pi's settings |
 | A passing failure: connection lost, 429, 5xx | Sent again after 2, 10 and 30 seconds |
 | The server says the prompt is too long | Messages are dropped from the end, see below |
 | Anything else, also an error in the extension itself | The compaction is cancelled |
+
+A section counts as missing when it is empty, too; "(none)" is an answer, except for the objective. A compaction is never cancelled because
+of the form alone: when the later tries bring nothing better, or fail, the earlier text is used. The message after the compaction and
+`details.piCompaction.askedAgain` say when and why the model was asked again.
 
 File and code names that appear neither in the conversation nor in the working directory are marked `[unverified: name]`,
 with a note on what that means.

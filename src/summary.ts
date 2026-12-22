@@ -9,7 +9,10 @@ const PROMPT = readFileSync(new URL("../prompts/summarize.md", import.meta.url),
 
 /** The template's sections, in order. */
 const SECTIONS = ["## Objective", "## Important Details", "## Work State", "## Next Move", "## Relevant Files"];
+const OBJECTIVE = "## Objective";
 const NEXT_MOVE = "## Next Move";
+/** What belongs in each section, from the template. */
+const TEMPLATE = blocksOf((/<template>\n([\s\S]*?)\n<\/template>/.exec(PROMPT)?.[1] ?? "").split("\n"));
 const UNVERIFIED_MARK = /\s*\[unverified: ([^\]]*)\]/g;
 export const UNVERIFIED_NOTE =
 	"Names marked [unverified] were not found in the summarized conversation or in the workspace: check that they exist before relying on them.";
@@ -37,13 +40,43 @@ export function renderPrompt(keptStart: string | undefined, focus: string | unde
 	return PROMPT.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => values[name] ?? "");
 }
 
-export type Parsed = { readonly summary: string } | { readonly missing: string };
-
 /**
- * The reply as a summary: from the first section on, without the template's tags or a code fence
- * around it. Every section must be there and the objective must say something.
+ * The least length of a reply that has none of the headings. An ordinary answer such as "I will go
+ * on with the parser" stays below it; the shortest summaries seen of short sessions are about six
+ * times as long.
  */
-export function parseSummary(reply: string): Parsed {
+const MIN_FREE_CHARS = 200;
+
+export interface Parsed {
+	readonly summary: string;
+	/** Whether it has any of the template's headings. */
+	readonly headed: boolean;
+	/** The template's sections that it leaves out or leaves empty. */
+	readonly missing: readonly string[];
+}
+
+interface Block {
+	/** The section's heading; undefined for text before the first one. */
+	readonly heading: string | undefined;
+	readonly lines: readonly string[];
+}
+
+function blocksOf(lines: readonly string[]): Block[] {
+	const blocks: { heading: string | undefined; lines: string[] }[] = [];
+	for (const line of lines) {
+		if (SECTIONS.includes(line)) blocks.push({ heading: line, lines: [] });
+		else if (blocks.length > 0) blocks.at(-1)?.lines.push(line);
+		else blocks.push({ heading: undefined, lines: [line] });
+	}
+	return blocks;
+}
+
+function linesOf(blocks: readonly Block[]): string {
+	return blocks.flatMap(({ heading, lines }) => (heading ? [heading, ...lines] : lines)).join("\n");
+}
+
+/** A reply's lines with the headings as in the template, without its tags or a code fence around it. */
+function normalized(reply: string): string[] {
 	const lines = reply
 		.replace(/<\/?template>/g, "")
 		.split("\n")
@@ -51,15 +84,60 @@ export function parseSummary(reply: string): Parsed {
 			const heading = /^#{1,3}\s+\**([A-Za-z ]+?)\**:?\s*$/.exec(line.trim())?.[1]?.trim().toLowerCase();
 			return SECTIONS.find((section) => section.slice(3).toLowerCase() === heading) ?? line.trimEnd();
 		});
-	const start = lines.indexOf(SECTIONS[0] as string);
-	if (start === -1) return { missing: SECTIONS[0] as string };
-	const body = lines.slice(start);
-	while (/^(```)?$/.test(body.at(-1) ?? "x")) body.pop();
-	const missing = SECTIONS.find((section) => !body.includes(section));
-	if (missing) return { missing };
-	const objective = body.slice(1, body.findIndex((line, i) => i > 0 && line.startsWith("## "))).join(" ");
-	if (!/\p{L}{3}/u.test(objective.replace(/\(none\)/gi, ""))) return { missing: `text under ${SECTIONS[0]}` };
-	return { summary: body.join("\n") };
+	const first = lines.findIndex((line) => SECTIONS.includes(line));
+	// Before the first section of the template there is only a greeting; before another one there may be the objective.
+	if (lines[first] === OBJECTIVE) lines.splice(0, first);
+	while (/^(```\w*)?$/.test(lines[0] ?? "x")) lines.shift();
+	while (/^(```)?$/.test(lines.at(-1) ?? "x")) lines.pop();
+	return lines;
+}
+
+/** Whether a section says anything. "(none)" is an answer, except for the objective: every chat has one. */
+function isFilled({ heading, lines }: Block): boolean {
+	const text = lines.filter((line) => !line.startsWith("#")).join(" ");
+	return /[\p{L}\p{N}]/u.test(heading === OBJECTIVE ? text.replace(/\(none\)/gi, "") : text);
+}
+
+/**
+ * The reply as a summary. Undefined when it says nothing, or when it has none of the headings and
+ * is too short to be a summary.
+ */
+export function parseSummary(reply: string): Parsed | undefined {
+	const lines = normalized(reply);
+	const summary = lines.join("\n");
+	const blocks = blocksOf(lines);
+	const headed = blocks.some((block) => block.heading);
+	if (!headed && summary.length < MIN_FREE_CHARS) return undefined;
+	if (!/\p{L}{3}/u.test(lines.filter((line) => !line.startsWith("#")).join(" ").replace(/\(none\)/gi, ""))) return undefined;
+	const missing = SECTIONS.filter((section) => !blocks.some((block) => block.heading === section && isFilled(block)));
+	return { summary, headed, missing };
+}
+
+/** Asks for the sections a summary left out, each with what belongs in it. */
+export function renderFollowUp(missing: readonly string[]): string {
+	const wanted = TEMPLATE.filter(({ heading }) => heading && missing.includes(heading));
+	return `Your summary is kept, but it leaves out ${missing.length === 1 ? "a section" : `${missing.length} sections`} of the template. Go through the conversation again for exactly ${missing.length === 1 ? "this one" : "these"} and write only that, with the heading as shown and what belongs under it. Write "(none)" only if there is really nothing. Do not repeat the other sections and do not call a tool.\n\n${linesOf(wanted).trim()}`;
+}
+
+/** The summary with the sections of a later reply that it left out, each at its place in the template's order. */
+export function withSections(first: Parsed, reply: string): string {
+	const blocks = blocksOf(first.summary.split("\n"));
+	const found = blocksOf(normalized(reply));
+	for (const section of SECTIONS.filter((name) => first.missing.includes(name))) {
+		const block = found.find((candidate) => candidate.heading === section && isFilled(candidate));
+		if (!block) continue;
+		const empty = blocks.findIndex(({ heading }) => heading === section);
+		if (empty !== -1) blocks.splice(empty, 1);
+		const before = SECTIONS.slice(0, SECTIONS.indexOf(section));
+		const previous = blocks.findLastIndex(({ heading }) => heading !== undefined && before.includes(heading));
+		const start = blocks.findIndex(({ heading }) => heading !== undefined);
+		const at = previous !== -1 ? previous + 1 : start === -1 ? blocks.length : start;
+		blocks.splice(at, 0, block);
+	}
+	return blocks
+		.map((block) => linesOf([block]).trim())
+		.filter((text) => text !== "")
+		.join("\n\n");
 }
 
 /**
@@ -68,11 +146,11 @@ export function parseSummary(reply: string): Parsed {
  * under "Next Move" a path whose directory exists is taken as a file to create.
  */
 export function markUnverified(summary: string, evidence: string, cwd: string): string {
-	let section = SECTIONS[0];
+	let section: string | undefined;
 	let marked = false;
 	const lines = summary.split("\n").map((written) => {
 		if (written.startsWith("## ")) section = written;
-		if (section === SECTIONS[0] || !/^\s*(-|\d+\.)\s/.test(written)) return written;
+		if (section === OBJECTIVE || !/^\s*(-|\d+\.)\s/.test(written)) return written;
 		// A mark copied from the previous summary is checked again, not trusted.
 		const carried = [...written.matchAll(UNVERIFIED_MARK)].flatMap((match) => (match[1] ?? "").split(", "));
 		const line = written.replace(UNVERIFIED_MARK, "");

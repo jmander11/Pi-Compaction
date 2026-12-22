@@ -11,7 +11,7 @@ import {
 	type Usage,
 } from "@earendil-works/pi-ai";
 import { textOf } from "./facts.ts";
-import { parseSummary, renderPrompt } from "./summary.ts";
+import { type Parsed, parseSummary, renderFollowUp, renderPrompt, withSections } from "./summary.ts";
 import { describeStart, estimateTokens, fitting, type Item, sizeOf } from "./turn.ts";
 import type { Payload, Streamer } from "./wire.ts";
 
@@ -31,7 +31,7 @@ const ROOMS = [
 const OVERFLOW_STEP_TOKENS = 8_192;
 /** Wordings of "the prompt is too long" that pi does not know, such as a gateway's copy of the server's text without its code. */
 const PROMPT_TOO_LONG = /exceed\w*\b.{0,40}\b(max[_ ]?context|context[_ ](length|window|size))/i;
-/** Times a reply that is no summary is corrected. */
+/** Times a reply that called a tool or says nothing is corrected. */
 const MAX_CORRECTIONS = 2;
 /**
  * Asks a NInfer server to answer on a copy of the cached conversation. Otherwise the summary turn
@@ -61,6 +61,8 @@ export interface Summary {
 	readonly usage: Usage;
 	readonly prompt: PromptUse;
 	readonly requests: number;
+	/** Why the model was asked again, once for each time. Failed requests are not among them. */
+	readonly askedAgain: readonly string[];
 }
 
 export type Answer = Summary | { readonly failed: string };
@@ -86,6 +88,13 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let prompt: PromptUse | undefined;
 	let extra: Message[] = [];
 	let apart = model.api === "openai-completions";
+	/** The text of a complete reply that was asked for again. It is used when nothing better comes. */
+	let earlier: Parsed | undefined;
+	/** The summary whose missing sections were asked for. The next reply ends it, whatever it is. */
+	let partial: Parsed | undefined;
+	const askedAgain: string[] = [];
+	const used = (summary: string): Answer => ({ summary, usage: usage as Usage, prompt: prompt as PromptUse, requests, askedAgain });
+	const giveUp = (failed: string): Answer => (earlier ? used(earlier.summary) : { failed });
 
 	for (;;) {
 		const own = sizeOf(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus, true).length / 3.5);
@@ -101,7 +110,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		}
 		if (!items) {
 			const why = cutAt > 0 ? "the summary was cut off and there is no room for a longer one" : "the context has no room left for a summary";
-			return { failed: why };
+			return giveUp(why);
 		}
 		const messages = items.map((item) => item.message);
 		const instruction: Message = {
@@ -123,6 +132,8 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		requests += 1;
 		if (signal.aborted) return { failed: "aborted" };
 		usage = usage ? sum(usage, reply.usage) : reply.usage;
+		const called = reply.content.some((part) => part.type === "toolCall");
+		if (partial) return used(reply.stopReason === "stop" && !called ? withSections(partial, textOf(reply.content)) : partial.summary);
 		if (reply.stopReason === "error" || reply.stopReason === "aborted") {
 			if (isContextOverflow(reply, model.contextWindow) || PROMPT_TOO_LONG.test(reply.errorMessage ?? "")) {
 				dropped += OVERFLOW_STEP_TOKENS;
@@ -134,7 +145,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			const delay = RETRY_DELAYS_MS[failures];
 			if (ask.once || delay === undefined || !isRetryableAssistantError(reply)) {
 				if (withField) continue;
-				return { failed: brief(reply) };
+				return giveUp(brief(reply));
 			}
 			failures += 1;
 			ask.progress(`the request failed; trying again in ${Math.ceil(delay / 1000)} s`);
@@ -150,23 +161,37 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			// A reply cut off at its limit is never used. Reasoning counts towards the limit, so it may
 			// have used all of it. The second limit may exceed the model's `maxTokens` in pi's settings,
 			// which is often only pi's default: at worst the server refuses it.
-			if (cutAt > 0) return { failed: `the summary was cut off at ${cutAt} and again at ${maxTokens} tokens` };
+			if (cutAt > 0) return giveUp(`the summary was cut off at ${cutAt} and again at ${maxTokens} tokens`);
 			cutAt = maxTokens;
 			wanted = maxTokens * 2;
 			ask.progress("the summary was cut off; asking again with a larger limit");
 			continue;
 		}
-		const calls = reply.content.filter((part) => part.type === "toolCall");
 		const parsed = parseSummary(textOf(reply.content));
-		if (calls.length === 0 && "summary" in parsed) return { summary: parsed.summary, usage, prompt, requests };
-		if (corrections === MAX_CORRECTIONS || ask.once) {
-			const why = calls.length > 0 ? "called a tool" : "did not follow the template";
-			return { failed: `the model ${why} instead of writing the summary` };
+		if (parsed && !called) {
+			if (parsed.headed && parsed.missing.length > 0) {
+				// A section that was left out is one the model has not thought about, so it is asked for by name.
+				partial = earlier = parsed;
+				const names = parsed.missing.map((section) => section.slice(3)).join(", ");
+				askedAgain.push(`missing: ${names}`);
+				ask.progress(`the summary lacks ${names}; asking for that`);
+				extra = [...extra, reply, userMessage(renderFollowUp(parsed.missing))];
+				continue;
+			}
+			if (parsed.headed) return used(parsed.summary);
+			if (earlier) return used(earlier.headed ? earlier.summary : parsed.summary);
+			earlier = parsed;
+		}
+		// Text beside a tool call is often only an announcement of it, so that needs a heading.
+		if (parsed?.headed) earlier = parsed;
+		if (corrections === (ask.once ? 1 : MAX_CORRECTIONS)) {
+			return giveUp(called ? "the model called a tool instead of writing the summary" : "the model wrote no summary");
 		}
 		corrections += 1;
+		askedAgain.push(called ? "tool call" : parsed ? "no headings" : "no summary");
 		ask.progress("the reply was not a summary; asking again");
 		// The answer and the correction continue the same cached turn.
-		extra = [...extra, reply, ...correction(reply, "missing" in parsed ? parsed.missing : undefined)];
+		extra = [...extra, reply, ...correction(reply)];
 	}
 }
 
@@ -176,7 +201,7 @@ function withLimit(payload: Payload, maxTokens: number): Payload {
 	return field ? { ...payload, [field]: maxTokens } : payload;
 }
 
-function correction(reply: AssistantMessage, missing: string | undefined): Message[] {
+function correction(reply: AssistantMessage): Message[] {
 	const again = "Write the summary now, exactly in the structure of the template, and nothing else.";
 	const timestamp = Date.now();
 	const calls = reply.content.filter((part) => part.type === "toolCall");
@@ -190,8 +215,11 @@ function correction(reply: AssistantMessage, missing: string | undefined): Messa
 			timestamp,
 		}));
 	}
-	const text = `That was not the summary${missing ? ` (missing: ${missing})` : ""}. ${again}`;
-	return [{ role: "user", content: [{ type: "text", text }], timestamp }];
+	return [userMessage(`That was not the summary: it has none of the template's headings. ${again}`)];
+}
+
+function userMessage(text: string): Message {
+	return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
 }
 
 function brief(reply: AssistantMessage): string {

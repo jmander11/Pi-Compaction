@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boundRequests, collectFacts, commandKey, DETAILS_KEY, ORIGIN_ENTRY, parseFacts, textHash } from "../src/facts.ts";
 import { renderRequests, renderSummary } from "../src/render.ts";
-import { markUnverified, parseSummary, renderPrompt } from "../src/summary.ts";
+import { markUnverified, parseSummary, renderFollowUp, renderPrompt, withSections } from "../src/summary.ts";
 import { apply, diff, isEmpty } from "../src/wire.ts";
 import { summaryText } from "./support/mock.mjs";
 
@@ -17,13 +17,33 @@ const run = (name, args, text, more = {}) => {
 	];
 };
 
-test("a summary needs every section and an objective", () => {
-	assert.ok("summary" in parseSummary(summaryText()));
-	assert.ok("summary" in parseSummary(`Here it is:\n\`\`\`markdown\n${summaryText()}\n\`\`\``));
-	assert.ok("summary" in parseSummary(summaryText().replace("## Next Move", "### **Next Move**:")));
-	assert.deepEqual(parseSummary(summaryText().replace("## Relevant Files", "")), { missing: "## Relevant Files" });
-	assert.deepEqual(parseSummary("I will go on with the task."), { missing: "## Objective" });
-	assert.deepEqual(parseSummary(summaryText("(none)")), { missing: "text under ## Objective" });
+test("a summary may lack sections, but not say nothing", () => {
+	const whole = { summary: summaryText(), headed: true, missing: [] };
+	assert.deepEqual(parseSummary(summaryText()), whole);
+	assert.deepEqual(parseSummary(`Here it is:\n\`\`\`markdown\n${summaryText()}\n\`\`\``), whole);
+	assert.deepEqual(parseSummary(summaryText().replace("## Next Move", "### **Next Move**:")), whole);
+	assert.deepEqual(parseSummary(summaryText().replace("## Relevant Files\n- (none)", "")).missing, ["## Relevant Files"]);
+	assert.deepEqual(parseSummary(summaryText().replace("## Next Move\n1. Continue", "## Next Move\n")).missing, ["## Next Move"], "an empty section");
+	assert.deepEqual(parseSummary(summaryText("(none)")).missing, ["## Objective"], "every chat has an objective");
+	const free = "The user wants the parser in Rust. ".repeat(6).trim();
+	assert.deepEqual([parseSummary(free).summary, parseSummary(free).headed], [free, false]);
+	for (const nothing of ["", "```\n```", "OK, I will go on with the parser and then run the tests.", "## Objective\n- (none)\n\n## Next Move\n1. (none)"]) {
+		assert.equal(parseSummary(nothing), undefined, nothing);
+	}
+});
+
+test("sections that were asked for are put in their places", () => {
+	const first = parseSummary("The user wants a port.\n\n## Next Move\n1. Test it\n\n## Important Details\n\n## Work State\n- half done");
+	assert.deepEqual(first.missing, ["## Objective", "## Important Details", "## Relevant Files"]);
+	const asked = renderFollowUp(first.missing);
+	assert.ok(asked.includes("## Objective\n- [what the user wants") && asked.includes("## Relevant Files\n- [file or directory path"));
+	assert.doesNotMatch(asked, /## Next Move|## Work State|\{\{/);
+	const reply = "Here:\n## Relevant Files\n- a.ts\n\n## Objective\n- Port it\n\n## Next Move\n1. Something else\n\n## Important Details\n(none)";
+	assert.equal(
+		withSections(first, reply),
+		"The user wants a port.\n\n## Objective\n- Port it\n\n## Important Details\n(none)\n\n## Next Move\n1. Test it\n\n## Work State\n- half done\n\n## Relevant Files\n- a.ts",
+	);
+	assert.equal(withSections(first, "I cannot say."), "The user wants a port.\n\n## Next Move\n1. Test it\n\n## Important Details\n\n## Work State\n- half done");
 });
 
 test("names that nothing shows are marked, and a carried mark is checked again", () => {
@@ -34,6 +54,8 @@ test("names that nothing shows are marked, and a carried mark is checked again",
 	assert.match(marked, /Fix `ghost_goal`\n/);
 	assert.match(marked, /Names marked \[unverified\]/);
 	assert.equal(markUnverified(summaryText(), "", "/nonexistent"), summaryText());
+	assert.match(markUnverified("The work:\n- see lib/ghost.py", "", "/nonexistent"), /ghost\.py \[unverified: lib\/ghost\.py\]/);
+	assert.equal(markUnverified("", "", "/nonexistent"), "");
 });
 
 test("the prompt has no open placeholder and quotes text literally", () => {

@@ -201,10 +201,62 @@ test("a tool call or a wrong reply is corrected within the cached turn", async (
 	assertExtends(second, first);
 	assertExtends(third, second);
 	assert.equal(second.body.messages.filter((m) => m.role === "tool").length, 2);
-	assert.match(textOf(third.body.messages.at(-1)), /missing: ## Objective/);
+	assert.match(textOf(third.body.messages.at(-1)), /none of the template's headings/);
 	const { existsSync } = await import("node:fs");
 	assert.ok(!existsSync(`${work}/EXECUTED`));
 	assert.equal(compactions(await pi.sessionFile()).length, 1);
+});
+
+test("missing sections are asked for once, and the form never cancels a compaction", async (t) => {
+	let list;
+	const reply = replies([], () => list.shift() ?? { status: 400, error: "one request too many" });
+	const { mock, start } = await setup(t, { reply });
+	const pi = start();
+	const free = (name) => `${name}: the user wants the parser in Rust with the same output. `.repeat(5).trim();
+	const call = (text) => ({ text, calls: [["bash", { command: "touch EXECUTED" }]] });
+	const bad = { status: 400, error: "bad request" };
+	const partial = "## Objective\n- Port the parser\n\n## Important Details\n- Keep the output\n\n## Next Move\n1. Test the lexer\n\n## Relevant Files\n- (none)";
+	const work = "## Work State\n### Active\n- The lexer is half done";
+	const whole = partial.replace("\n\n## Next Move", `\n\n${work}\n\n## Next Move`);
+	const lacking = /asked again \(missing: Work State\)/;
+	const cases = [
+		["the missing section comes", [{ text: partial }, { text: `Here it is:\n${work}` }], whole, lacking],
+		["it still does not come", [{ text: partial }, { text: "There is nothing more to say." }], partial, lacking],
+		["the follow-up fails", [{ text: partial }, bad], partial, lacking],
+		["the follow-up is cut off", [{ text: partial }, { text: work, finish: "length" }], partial, lacking],
+		["the follow-up is a tool call", [{ text: partial }, call(work)], partial, lacking],
+		["no heading twice: the second text", [{ text: free("one") }, { text: free("two") }], free("two"), /asked again \(no headings\)/],
+		["an ordinary answer, then a summary", [{ text: "OK, I will go on." }, { text: whole }], whole, /asked again \(no summary\)/],
+		["text, a tool call and nothing", [{ text: free("one") }, call(""), { text: "" }], free("one"), /\(no headings; tool call\)/],
+		["a summary beside a tool call, then tool calls", [call(partial), call(""), call("Let me look.")], partial, /\(tool call; tool call\)/],
+		["text, then a server that fails", [{ text: free("one") }, bad, bad], free("one"), /no headings/],
+		["text, then replies cut off", [{ text: free("one") }, { text: whole, finish: "length" }, { text: whole, finish: "length" }], free("one"), /no headings/],
+		["nothing to ask", [{ text: whole }], whole, /came from the cache\.$/],
+	];
+	for (const [name, answers, expected, note] of cases) {
+		list = [...answers];
+		const from = summaries(mock).length;
+		await pi.prompt(`Go on with: ${name}.`);
+		await pi.send({ type: "compact" });
+		assert.equal(list.length, 0, name);
+		assert.equal(summaries(mock).length - from, answers.length, name);
+		const entry = compactions(await pi.sessionFile()).at(-1);
+		assert.ok(entry.summary.startsWith(`${expected}\n\n${REQUESTS}`), `${name}: ${entry.summary.slice(0, 300)}`);
+		assert.ok(entry.summary.includes("1. Go on with: the missing section comes"), name);
+		assert.match(notes(pi).at(-1), note, name);
+	}
+	const [first, second] = summaries(mock);
+	assertExtends(second, first);
+	assert.match(textOf(second.body.messages.at(-1)), /leaves out a section[^]*## Work State\n### Completed\n- \[/);
+	assert.doesNotMatch(textOf(second.body.messages.at(-1)), /## Next Move/);
+	for (const answers of [[call(""), call(""), call("")], [{ text: "" }, { text: "OK." }, { text: "Done." }]]) {
+		list = [...answers];
+		await pi.prompt("Once more.");
+		await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+		assert.equal(list.length, 0);
+	}
+	assert.equal(compactions(await pi.sessionFile()).length, cases.length);
+	neverStock(mock);
 });
 
 test("a wrong reply is corrected in a nearly full context too", async (t) => {

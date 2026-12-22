@@ -59,7 +59,7 @@ export default function piCompaction(pi: ExtensionAPI): void {
 				const compaction = compactionOf(answer, event, ctx);
 				if (signal.aborted) return { cancel: true };
 				failedAt = undefined;
-				tell(ctx, successText(answer.prompt), "info");
+				tell(ctx, successText(answer.prompt, answer.askedAgain), "info");
 				return { compaction };
 			}
 			failure = answer.failed;
@@ -92,7 +92,7 @@ function compactionOf(answer: Summary, event: CompactEvent, ctx: ExtensionContex
 		details: {
 			readFiles: [...facts.filesRead],
 			modifiedFiles: [...facts.filesModified],
-			[DETAILS_KEY]: { facts, prompt: answer.prompt, requests: answer.requests },
+			[DETAILS_KEY]: { facts, prompt: answer.prompt, requests: answer.requests, askedAgain: answer.askedAgain },
 		},
 	};
 }
@@ -162,11 +162,12 @@ function blocksImages(pi: ExtensionAPI): boolean {
 	return pi.getSettings().images?.blockImages ?? false;
 }
 
-function successText({ total, cached }: PromptUse): string {
+function successText({ total, cached }: PromptUse, askedAgain: readonly string[]): string {
 	const all = total.toLocaleString("en");
-	return cached > 0
+	const again = askedAgain.length > 0 ? ` The model had to be asked again (${askedAgain.join("; ")}).` : "";
+	return (cached > 0
 		? `Compaction: ${cached.toLocaleString("en")} of ${all} prompt tokens came from the cache.`
-		: `Compaction: ${all} prompt tokens; the server reported none of them as cached.`;
+		: `Compaction: ${all} prompt tokens; the server reported none of them as cached.`) + again;
 }
 
 function failureText(why: string): string {
