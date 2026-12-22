@@ -114,7 +114,8 @@ objectives, constraints, directives and decisions are carried forward even when 
 | Anything else, also an error in the extension itself | The compaction is cancelled |
 
 A section counts as missing when it is empty, too; "(none)" is an answer, except for the objective. A compaction is never cancelled because
-of the form alone: when the later tries bring nothing better, or fail, the earlier text is used. The message after the compaction and
+of the form alone: when the model brings nothing better, its earlier text is used. Only when the server fails after a text without any heading is
+the compaction cancelled, because that text may be an ordinary answer. The message after the compaction and
 `details.piCompaction.askedAgain` say when and why the model was asked again.
 
 File and code names that appear neither in the conversation nor in the working directory are marked `[unverified: name]`,

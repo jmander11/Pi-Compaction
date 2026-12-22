@@ -240,8 +240,6 @@ test("missing sections are asked for once, and the form never cancels a compacti
 		["no heading twice: the second text", [{ text: free("one") }, { text: free("two") }], free("two"), /asked again \(no headings\)/],
 		["an ordinary answer, then a summary", [{ text: "OK, I will go on." }, { text: whole }], whole, /asked again \(no summary\)/],
 		["text, a tool call and nothing", [{ text: free("one") }, call(""), { text: "" }], free("one"), /\(no headings; tool call\)/],
-		["text, then a server that fails", [{ text: free("one") }, bad, bad], free("one"), /no headings/],
-		["text, then replies cut off", [{ text: free("one") }, { text: whole, finish: "length" }, { text: whole, finish: "length" }], free("one"), /no headings/],
 		["nothing to ask", [{ text: whole }], whole, /came from the cache\. Read/],
 	];
 	for (const [name, answers, expected, note] of cases) {
@@ -260,8 +258,14 @@ test("missing sections are asked for once, and the form never cancels a compacti
 	assertExtends(second, first);
 	assert.match(textOf(second.body.messages.at(-1)), /leaves out a section[^]*## Work State\n### Completed\n- \[/);
 	assert.doesNotMatch(textOf(second.body.messages.at(-1)), /## Next Move/);
-	// Text beside a tool call is no summary, whatever it looks like.
-	for (const answers of [[call(whole), call(partial), call("")], [{ text: "" }, { text: "OK." }, { text: "Done." }]]) {
+	// Text beside a tool call is no summary, whatever it looks like. A text without headings may be an
+	// ordinary answer: it does not replace the history just because the server failed after it.
+	for (const answers of [
+		[{ text: free("one") }, bad, bad],
+		[{ text: free("one") }, { text: whole, finish: "length" }, { text: whole, finish: "length" }],
+		[call(whole), call(partial), call("")],
+		[{ text: "" }, { text: "OK." }, { text: "Done." }],
+	]) {
 		list = [...answers];
 		await pi.prompt("Once more.");
 		await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);

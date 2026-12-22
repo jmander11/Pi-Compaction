@@ -99,13 +99,12 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let prompt: PromptUse | undefined;
 	let extra: Message[] = [];
 	let apart = true;
-	/** The text of a complete reply that was asked for again. It is used when nothing better comes. */
+	/** A text without headings that was asked for again. It is used when the model has nothing better. */
 	let earlier: Parsed | undefined;
 	/** The summary whose missing sections were asked for. The next reply ends it, whatever it is. */
 	let partial: Parsed | undefined;
 	const askedAgain: string[] = [];
 	const used = (summary: string): Answer => ({ summary, usage: usage as Usage, prompt: prompt as PromptUse, requests, askedAgain });
-	const giveUp = (failed: string): Answer => (earlier ? used(earlier.summary) : { failed });
 
 	for (;;) {
 		const least = cutAt > 0 ? [2, 1.5, 1.25].map((times) => Math.ceil(cutAt * times)) : LEAST_REPLIES;
@@ -137,7 +136,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		}
 		if (!fitted) {
 			const why = cutAt > 0 ? "the summary was cut off and there is no room for a longer one" : "the context has no room left for a summary";
-			return giveUp(why);
+			return { failed: why };
 		}
 		const { items, maxTokens } = fitted;
 		const messages = items.map((item) => item.message);
@@ -161,7 +160,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		if (partial) return used(reply.stopReason === "stop" && !called ? withSections(partial, textOf(reply.content)) : partial.summary);
 		if (reply.stopReason === "error" || reply.stopReason === "aborted") {
 			if (isContextOverflow(reply, model.contextWindow) || PROMPT_TOO_LONG.test(reply.errorMessage ?? "")) {
-				if (overflows === MAX_OVERFLOWS) return giveUp(brief(reply));
+				if (overflows === MAX_OVERFLOWS) return { failed: brief(reply) };
 				// The window is unknown or set too large: what was just refused is a better bound.
 				const refused = estimateTokens(messages) + sizeOf([instruction, ...extra]) + maxTokens;
 				window = Math.min(window, refused) - OVERFLOW_STEP_TOKENS * 2 ** overflows;
@@ -174,7 +173,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			const delay = RETRY_DELAYS_MS[failures];
 			if (ask.once || delay === undefined || !isRetryableAssistantError(reply)) {
 				if (withField) continue;
-				return giveUp(brief(reply));
+				return { failed: brief(reply) };
 			}
 			failures += 1;
 			ask.progress(`the request failed; trying again in ${Math.ceil(delay / 1000)} s`);
@@ -190,7 +189,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			// A reply cut off at its limit is never used. Reasoning counts towards the limit, so it may
 			// have used all of it. The second limit may exceed the model's `maxTokens` in pi's settings,
 			// which is often only pi's default: at worst the server refuses it.
-			if (cutAt > 0) return giveUp(`the summary was cut off at ${cutAt} and again at ${maxTokens} tokens`);
+			if (cutAt > 0) return { failed: `the summary was cut off at ${cutAt} and again at ${maxTokens} tokens` };
 			cutAt = maxTokens;
 			wanted = maxTokens * 2;
 			ask.progress("the summary was cut off; asking again with a larger limit");
@@ -200,7 +199,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		if (parsed && !called) {
 			if (parsed.headed && parsed.missing.length > 0) {
 				// A section that was left out is one the model has not thought about, so it is asked for by name.
-				partial = earlier = parsed;
+				partial = parsed;
 				const names = parsed.missing.map((section) => section.slice(3)).join(", ");
 				askedAgain.push(`missing: ${names}`);
 				ask.progress(`the summary lacks ${names}; asking for that`);
@@ -211,7 +210,8 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			earlier = parsed;
 		}
 		if (corrections === (ask.once ? 1 : MAX_CORRECTIONS)) {
-			return giveUp(called ? "the model called a tool instead of writing the summary" : "the model wrote no summary");
+			if (earlier) return used(earlier.summary);
+			return { failed: called ? "the model called a tool instead of writing the summary" : "the model wrote no summary" };
 		}
 		corrections += 1;
 		askedAgain.push(called ? "tool call" : parsed ? "no headings" : "no summary");
