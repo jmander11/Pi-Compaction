@@ -41,7 +41,13 @@ export function registerView(pi: ExtensionAPI): void {
 				overlay: true,
 				overlayOptions: { anchor: "center", width: "90%", maxHeight: `${HEIGHT * 100}%` },
 			})
-			.catch((error: unknown) => ctx.ui.notify(`The summary cannot be shown: ${error instanceof Error ? error.message : error}`, "error"))
+			.catch((error: unknown) => {
+				try {
+					ctx.ui.notify(`The summary cannot be shown: ${error instanceof Error ? error.message : error}`, "error");
+				} catch {
+					// The session was changed meanwhile, and its window is gone with it.
+				}
+			})
 			.finally(() => {
 				open = false;
 			});
