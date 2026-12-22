@@ -124,6 +124,8 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 				if (left >= Math.min(reply, wanted)) fitted ??= { items, maxTokens: Math.floor(Math.min(wanted, left)) };
 			}
 		}
+		// Sections are asked for only in the whole conversation: the summary there is does without them.
+		if (partial && !fitted) return used(partial.summary);
 		for (const { reply, margin } of fitted ? [] : rooms) {
 			// The instruction is longest when all messages that stay are left out.
 			const longest = instruct(ask.items.filter((item) => !item.kept));

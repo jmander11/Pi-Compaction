@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { sessionEntries } from "../eval/pi-rpc.mjs";
 import { summaryText, textOf } from "./support/mock.mjs";
 import { setup } from "./support/setup.mjs";
 
@@ -9,6 +10,31 @@ const REPLY = 4_096;
 const SIZES = [385_000, 389_000, 391_000, 391_500, 392_000, 392_500, 393_000, 393_216, 394_000, 396_000, 398_000, 400_000, 401_000, 402_000, 404_000, 406_000, 408_000, 409_600];
 /** Characters of the unanswered results. */
 const RESULTS = [[20], [49_000], [49_000, 49_000, 49_000]];
+
+test("missing sections are not asked for when that would leave messages out", async (t) => {
+	const partial = "## Objective\n- Port the parser\n\n## Next Move\n1. Test the lexer";
+	const call = [["bash", { command: "echo short" }]];
+	let next;
+	const { mock, start } = await setup(t, {
+		window: WINDOW,
+		keep: 2_000,
+		reply: (request) => (request.summary ? { text: partial, reasoning: "I think. ".repeat(3_000) } : (next.shift() ?? { text: "ok" })),
+	});
+	const pi = start({ thinking: "high" });
+	next = [];
+	await pi.prompt("Hello.");
+	for (const [size, requests] of [[393_300, 2], [398_000, 1]]) {
+		const from = mock.requests.length;
+		next = [{ text: "ok" }, { calls: call, tokens: size }];
+		await pi.prompt(`Begin. ${"word ".repeat(2_500)}`);
+		await pi.prompt("Go on.");
+		const summaries = mock.requests.slice(from).filter((request) => request.summary);
+		assert.equal(summaries.length, requests, String(size));
+		for (const { body } of summaries) assert.doesNotMatch(JSON.stringify(body.messages), /are not shown to you/, String(size));
+		const [entry] = sessionEntries(await pi.sessionFile()).filter((e) => e.type === "compaction").slice(-1);
+		assert.ok(entry.summary.startsWith(partial), String(size));
+	}
+});
 
 for (const thinking of ["off", "high"]) {
 	test(`near the end of the window the summary request leaves out as little as possible (thinking ${thinking})`, async (t) => {

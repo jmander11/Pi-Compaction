@@ -104,7 +104,7 @@ objectives, constraints, directives and decisions are carried forward even when 
 | Reply | What happens |
 |---|---|
 | All five sections, and no tool call | Used |
-| Some of the sections, no tool call | Kept, and the missing ones are asked for once, by name and with what belongs in them. A section that was left out is one the model has not thought about, so the question makes it think. What comes back is put in its place. If it is still missing, or the follow-up fails, is cut off or calls a tool, the first reply is used as it is |
+| Some of the sections, no tool call | Kept, and the missing ones are asked for once, by name and with what belongs in them. A section that was left out is one the model has not thought about, so the question makes it think. What comes back is put in its place. If it is still missing, or the follow-up fails, is cut off, calls a tool or has no room beside the whole conversation, the first reply is used as it is |
 | Text without any of the headings | Asked again once, because an ordinary answer ("OK, I will go on") would replace the whole history. After that, any text of at least 200 characters is used. The limit only has to keep such answers out: the shortest summaries of short real sessions had about 1,200 characters |
 | A tool call | Never run, and text beside it is never used. The model gets a result saying so and is asked again, twice at most. This extends the cached turn |
 | Nothing, or less than those 200 characters | Asked again, within the same two tries |
