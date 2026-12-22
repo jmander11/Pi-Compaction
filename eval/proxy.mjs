@@ -6,6 +6,8 @@ import { createServer } from "node:http";
 export async function startProxy(target, key) {
 	const base = target.replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
 	const proxy = { requests: [], failures: [] };
+	/** A server or gateway may repeat the key in an error, which pi saves and the check prints. */
+	const masked = (text) => (key ? text.replaceAll(key, "[key]") : text);
 	let turn = Promise.resolve();
 	const server = createServer(async (request, response) => {
 		let text = "";
@@ -35,17 +37,19 @@ export async function startProxy(target, key) {
 			let whole = "";
 			for await (const part of answer.body ?? []) {
 				record.firstByte ??= Date.now();
-				response.write(part);
 				const lines = (rest + decoder.decode(part, { stream: true })).split("\n");
 				rest = lines.pop() ?? "";
-				if (!answer.ok) whole += lines.join("\n") + rest;
+				const complete = masked(lines.map((line) => `${line}\n`).join(""));
+				if (complete !== "") response.write(complete);
+				if (!answer.ok) whole += complete;
 				for (const line of lines) if (line.startsWith("data: {")) record.usage = JSON.parse(line.slice(6)).usage ?? record.usage;
 			}
-			if (!answer.ok) proxy.failures.push(`HTTP ${answer.status}: ${whole.slice(0, 200)}`);
-			response.end();
+			rest = masked(rest + decoder.decode());
+			if (!answer.ok) proxy.failures.push(`HTTP ${answer.status}: ${(whole + rest).slice(0, 200)}`);
+			response.end(rest);
 		} catch (error) {
 			// Pi closes requests it no longer needs; that is no failure of the server.
-			if (!stop.signal.aborted) proxy.failures.push(`${error.message}${error.cause ? ` (${error.cause.message})` : ""}`);
+			if (!stop.signal.aborted) proxy.failures.push(masked(`${error.message}${error.cause ? ` (${error.cause.message})` : ""}`));
 			if (response.headersSent) response.destroy();
 			else response.writeHead(502).end(JSON.stringify({ error: { message: "the server could not be reached" } }));
 		} finally {

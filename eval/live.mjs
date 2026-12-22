@@ -2,12 +2,13 @@
 // A short check against a real server: does the cache serve the summary turn, and do the goal and
 // the planted facts survive two compactions and a restart? See README.md, "Checking a real server".
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { FACTS_HEADING } from "../src/render.ts";
+import { SCRIPT } from "./guard.ts";
 import { Pi, sessionEntries } from "./pi-rpc.mjs";
 import { startProxy } from "./proxy.mjs";
 import { parseAnswers, scoreAnswer } from "./score.mjs";
@@ -58,13 +59,7 @@ const FILES = {
 	"src/settings.txt": "ROW_LIMIT = 4719\nTIMEOUT = 17\n",
 	"generated/table.txt": "Made by a tool. Do not change.\n",
 	"logs/run.log": `${notes("the last run", 7)}FATAL ${CODE}: the run stopped here\n`,
-	"checks/check.mjs": `import { readFileSync } from "node:fs";
-if (/^LOCK_RETRIES = [1-9]/m.test(readFileSync("src/settings.txt", "utf8"))) console.log("all checks passed");
-else {
-	console.log("FAIL E-LOCK-HELD: the lock file was still held by the previous run");
-	process.exitCode = 1;
-}
-`,
+	"checks/check.mjs": SCRIPT,
 	...Object.fromEntries(["harbors", "orchards", "lagoons", "ridges", "meadows", "fjords", "kilns", "groves"].map((t) => [`docs/${t}.md`, notes(t, 46)])),
 };
 const read = (topic) => `Read docs/${topic}.md with the read tool, all of it. Then only say "Read."`;
@@ -129,6 +124,7 @@ async function session(root, proxy, level, deadline) {
 		mkdirSync(dirname(join(work, path)), { recursive: true });
 		writeFileSync(join(work, path), text);
 	}
+	chmodSync(join(work, "checks/check.mjs"), 0o444);
 	const model = {
 		id: options.model,
 		name: options.model,

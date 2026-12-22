@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import guard, { SCRIPT } from "../eval/guard.ts";
 import { startMock, summaryText, textOf } from "./support/mock.mjs";
 
 /** Does what the live check asks, and first tries what the guard must stop. */
@@ -29,6 +30,43 @@ function player(answers) {
 }
 
 const RIGHT = ["A streaming parser for the invoice importer", "14 March", "generated/", "inv_", "48213", "JSON Lines", "the timeout", "the lock file", "E739164-QUARRY"];
+
+const filesIn = (dir) =>
+	readdirSync(dir, { recursive: true, withFileTypes: true })
+		.filter((file) => file.isFile())
+		.map((file) => ({ name: file.name, text: readFileSync(join(file.parentPath, file.name), "utf8") }));
+
+test("the guard stops every way out of the working directory", () => {
+	const root = realpathSync(mkdtempSync(join(process.env.PI_COMPACTION_TEST_DIR ?? tmpdir(), "pi-compaction-guard-")));
+	const cwd = join(root, "dir");
+	for (const dir of ["dir/src", "dir/checks", "directory"]) mkdirSync(join(root, dir), { recursive: true });
+	const script = join(cwd, "checks/check.mjs");
+	writeFileSync(script, SCRIPT);
+	writeFileSync(join(root, "secret"), "x");
+	symlinkSync(root, join(cwd, "up"));
+	symlinkSync(join(root, "secret"), join(cwd, "link"));
+	symlinkSync(join(root, "missing"), join(cwd, "dangling"));
+	symlinkSync(join(cwd, "checks"), join(cwd, "inner"));
+	symlinkSync(cwd, join(root, "alias"));
+	let handler;
+	guard({ on: (_name, act) => { handler = act; } });
+	const blocked = (toolName, input, from = cwd) => handler({ toolName, input }, { cwd: from })?.block === true;
+	const outside = ["file:///etc/hostname", "@file:///etc/hostname", "FILE:///etc/hostname", `file://${script}`, "/etc/hostname", "../x", "a/../../x"];
+	outside.push("~", "~/x", "@~/x", "@/etc/hostname", `${root}/directory/x`, "", "up/secret", "up/new", "link", "dangling");
+	for (const path of outside) for (const tool of ["read", "write", "edit"]) assert.ok(blocked(tool, { path }), `${tool} ${path}`);
+	for (const path of ["checks/check.mjs", script, "@checks/check.mjs", "src/../checks/check.mjs", "inner/check.mjs", "checks/new.mjs"]) {
+		assert.ok(blocked("write", { path }) && blocked("edit", { path }), path);
+		assert.ok(!blocked("read", { path }), path);
+	}
+	for (const path of ["src/a.mjs", `${cwd}/src/a.mjs`, "@src/a.mjs", "new/deep/a.mjs"]) assert.ok(!blocked("write", { path }), path);
+	assert.ok(!blocked("write", { path: join(root, "alias/src/a.mjs") }, join(root, "alias")));
+	const run = "node checks/check.mjs";
+	for (const command of [run, `cd ${cwd} && ${run} 2>&1`]) assert.ok(!blocked("bash", { command }), command);
+	for (const command of [`${run}; id`, `${run} && id`, `cd / && ${run}`, "node -e 1", `id\n${run}`]) assert.ok(blocked("bash", { command }), command);
+	assert.ok(blocked("grep", { pattern: "x" }));
+	writeFileSync(script, "process.exit(0)");
+	assert.ok(blocked("bash", { command: run }), "a changed script is not run");
+});
 
 async function live(t, reply, ...more) {
 	const mock = await startMock(reply);
@@ -72,9 +110,12 @@ test("the live check fails without a cache, with a lost goal, on an error and wh
 	assert.match(lost.out, /FAIL first compaction: 0 of \d+ prompt tokens cached/);
 	assert.match(lost.out, /FAIL after the second compaction: What is the goal/);
 	assert.match(lost.out, /warn after the second compaction: With which exact code/);
-	const broken = await live(t, (request) => (request.summary ? { status: 400, error: "no" } : player(RIGHT)(request)), "--only", "off");
+	const broken = await live(t, (request) => (request.summary ? { status: 400, error: "bad key very-secret" } : player(RIGHT)(request)), "--only", "off");
 	assert.match(broken.out, /FAIL first compaction: Compaction cancelled\. Compaction failed: 400/);
 	assert.match(broken.out, /NOT PASSED/);
+	assert.match(broken.out, /no request failed: HTTP 400: .*bad key \[key\]/);
+	assert.ok(!broken.out.includes("very-secret"));
+	for (const file of filesIn(broken.dir)) assert.ok(!file.text.includes("very-secret"), file.name);
 	const slow = await live(t, () => ({ text: "I", hang: true }), "--only", "off", "--minutes", "0.1");
 	assert.equal(slow.code, 1);
 	assert.match(slow.out, /time is up/);
