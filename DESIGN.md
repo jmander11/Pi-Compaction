@@ -51,7 +51,8 @@ writes the messages exactly as in an ordinary request.
   it is.
 - **Tool results and messages that were never sent** stay in the conversation after the compaction. In the summary turn,
   long ones are cut to their beginning and end (16,000 characters in total). They are not cached, and they may be what
-  filled the context.
+  filled the context. The instruction says that only this copy is shortened: otherwise the summary calls the results incomplete, and the
+  agent reads the same files again.
 - **After an interrupted reply**, which pi does not send, a short note takes its place. Otherwise the instruction would
   join the user's message, which is already cached.
 

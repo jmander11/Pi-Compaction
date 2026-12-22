@@ -14,13 +14,24 @@ const UNVERIFIED_MARK = /\s*\[unverified: ([^\]]*)\]/g;
 export const UNVERIFIED_NOTE =
 	"Names marked [unverified] were not found in the summarized conversation or in the workspace: check that they exist before relying on them.";
 
-/** Fills in the prompt. `keptStart` names the first message that stays, when the model can see it. */
-export function renderPrompt(keptStart: string | undefined, focus: string | undefined): string {
+/**
+ * Without this the summary says that the shortened results were incomplete, and the agent reads
+ * the same files a second time.
+ */
+const SHORTENED =
+	"\n- Some of the newest messages or tool results are marked as copies that lack their middle. They are like that only in this request, to save room: the agent has them whole and goes on from them right after your summary. Count them as received completely; never write that they were cut off, are incomplete or have to be read again, unless a tool itself says so at the end of its output.";
+
+/**
+ * Fills in the prompt. `keptStart` names the first message that stays, when the model can see it;
+ * `shortened` says that some of the newest messages are shown without their middle.
+ */
+export function renderPrompt(keptStart: string | undefined, focus: string | undefined, shortened = false): string {
 	const kept = keptStart
 		? `Its most recent messages stay, starting with ${keptStart}. Use them to get the current state right, but do not retell them; if you are unsure whether something comes before that point, include it.`
 		: "Only messages after the ones you can see stay.";
 	const values: { [name: string]: string } = {
 		kept,
+		shortened: shortened ? SHORTENED : "",
 		focus: focus ? `\n\nThe user asked this summary to focus on: ${focus}\nThis comes on top of the sections above; it does not replace them.` : "",
 	};
 	return PROMPT.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => values[name] ?? "");

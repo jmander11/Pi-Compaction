@@ -10,6 +10,8 @@ export interface Item {
 	readonly message: Message;
 	/** It stays in the conversation after the compaction. */
 	readonly kept: boolean;
+	/** Only the summary turn shows it without its middle. */
+	readonly shortened?: boolean;
 }
 
 /** Characters shown of all tool results and messages the model has not answered yet. */
@@ -88,9 +90,9 @@ function shortened(item: Item, max: number): Item {
 	const text = textOf(message.content);
 	const hasImage = Array.isArray(message.content) && message.content.some((part) => part.type === "image");
 	if (text.length <= max && !hasImage) return item;
-	const note = "(Shortened here; the whole text stays in the conversation.)";
-	const content = [{ type: "text" as const, text: `${headAndTail(text, max)}\n${note}` }];
-	return { ...item, message: { ...message, content } as Message };
+	const note = "(Context manager: only this copy lacks its middle; the whole text stays in the conversation.)";
+	const content = [{ type: "text" as const, text: `${note}\n${headAndTail(text, max)}` }];
+	return { ...item, shortened: true, message: { ...message, content } as Message };
 }
 
 function replyNote(model: Model<Api>, text: string): AssistantMessage {

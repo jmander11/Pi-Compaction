@@ -81,7 +81,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let extra: Message[] = [];
 
 	for (;;) {
-		const own = sizeOf(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus).length / 3.5);
+		const own = sizeOf(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus, true).length / 3.5);
 		const rooms = cutAt > 0 ? [2, 1.5, 1.25].map((times) => ({ reply: Math.ceil(cutAt * times), margin: 1_024 })) : ROOMS;
 		let items: Item[] | undefined;
 		let maxTokens = 0;
@@ -99,7 +99,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		const messages = items.map((item) => item.message);
 		const instruction: Message = {
 			role: "user",
-			content: [{ type: "text", text: renderPrompt(describeStart(items), ask.focus) }],
+			content: [{ type: "text", text: renderPrompt(describeStart(items), ask.focus, items.some((item) => item.shortened)) }],
 			timestamp: Date.now(),
 		};
 		const reply = await ask

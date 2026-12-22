@@ -41,6 +41,7 @@ test("a compaction after a turn continues the last request and keeps the request
 	const last = textOf(summary.body.messages.at(-1));
 	assert.match(last, /the lexer tables/);
 	assert.match(last, /starting with the \w+ message that begins/);
+	assert.doesNotMatch(last, /read again/, "nothing was shortened");
 	assert.doesNotMatch(last, /\{\{/);
 	assert.equal(textOf(summary.body.messages.at(-2)), "Second answer.");
 	assert.match(notes(pi).join("\n"), /prompt tokens came from the cache/);
@@ -73,6 +74,7 @@ test("between turns, unsent parallel tool results are shortened and the prefix i
 	const tools = summary.body.messages.slice(mock.requests[at - 1].body.messages.length).filter((m) => m.role === "tool");
 	assert.equal(tools.length, 2);
 	for (const tool of tools) assert.ok(textOf(tool).length < 9_000 && /stays in the conversation/.test(textOf(tool)));
+	assert.match(textOf(summary.body.messages.at(-1)), /never write that they were cut off, are incomplete or have to be read again/);
 	const next = mock.requests[at + 1].body.messages.filter((m) => m.role === "tool");
 	assert.equal(next.filter((m) => textOf(m).length > 40_000).length, 2, "the kept results reach the model whole");
 	const [entry] = compactions(await pi.sessionFile());
