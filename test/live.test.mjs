@@ -61,8 +61,12 @@ test("the guard stops every way out of the working directory", () => {
 	for (const path of ["src/a.mjs", `${cwd}/src/a.mjs`, "@src/a.mjs", "new/deep/a.mjs"]) assert.ok(!blocked("write", { path }), path);
 	assert.ok(!blocked("write", { path: join(root, "alias/src/a.mjs") }, join(root, "alias")));
 	const run = "node checks/check.mjs";
-	for (const command of [run, `cd ${cwd} && ${run} 2>&1`]) assert.ok(!blocked("bash", { command }), command);
-	for (const command of [`${run}; id`, `${run} && id`, `cd / && ${run}`, "node -e 1", `id\n${run}`]) assert.ok(blocked("bash", { command }), command);
+	for (const command of [run, `cd ${cwd} && ${run} 2>&1`]) {
+		const input = { command, timeout: 5 };
+		assert.ok(!blocked("bash", input), command);
+		assert.deepEqual(input, { command: `cd '${cwd}' && ${run}` });
+	}
+	for (const command of [`${run}; id`, `${run} && id`, `cd / && ${run}`, "node -e 1", `id\n${run}`, `node cd ${cwd} && checks/check.mjs`, `${run} cd ${cwd} && `, `${run}\n2>&1`]) assert.ok(blocked("bash", { command }), command);
 	assert.ok(blocked("grep", { pattern: "x" }));
 	writeFileSync(script, "process.exit(0)");
 	assert.ok(blocked("bash", { command: run }), "a changed script is not run");

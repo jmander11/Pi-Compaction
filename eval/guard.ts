@@ -19,11 +19,17 @@ export default function guard(pi: ExtensionAPI): void {
 		const input = event.input as { command?: unknown; path?: unknown };
 		const work = realpathSync(ctx.cwd);
 		if (event.toolName === "bash") {
-			const command = String(input.command).replace(`cd ${ctx.cwd} && `, "").replace(/\s*2>&1\s*$/, "").trim();
-			if (command !== COMMAND) return { block: true, reason: `Only this command may be run here: ${COMMAND}` };
+			const written = String(input.command).trim();
+			const prefix = `cd ${ctx.cwd} && `;
+			const rest = written.startsWith(prefix) ? written.slice(prefix.length) : written;
+			if (rest !== COMMAND && rest !== `${COMMAND} 2>&1`) return { block: true, reason: `Only this command may be run here: ${COMMAND}` };
 			const script = join(work, SCRIPT_PATH);
 			const own = realpathSync(script) === script && readFileSync(script, "utf8") === SCRIPT;
-			return own ? undefined : { block: true, reason: "The check script was changed and is not run." };
+			if (!own) return { block: true, reason: "The check script was changed and is not run." };
+			// What runs is always this text and never the model's.
+			for (const name of Object.keys(input)) delete (input as Record<string, unknown>)[name];
+			input.command = `cd '${work.replaceAll("'", "'\\''")}' && ${COMMAND}`;
+			return undefined;
 		}
 		if (!["read", "edit", "write"].includes(event.toolName)) return { block: true, reason: "This tool is off." };
 		const path = String(input.path);
