@@ -101,6 +101,18 @@ test("two very long requests at the ends leave room for those between", () => {
 	assert.ok(boundRequests(["a".repeat(5_000)], 0, 1_000).requests[0].length <= 1_000);
 });
 
+test("a very long newest request does not push out an early goal among many requests", () => {
+	const goal = "The real goal of this chat is to retire the old billing server.";
+	const ordinary = Array.from({ length: 70 }, (_, i) => `Request ${i}: ${"please look at this part as well. ".repeat(8)}`);
+	const all = ["Hello.", goal, ...ordinary, "z".repeat(40_000)];
+	const { requests, requestsOmitted } = boundRequests(all, 0, 40_000);
+	assert.equal(requestsOmitted, 0);
+	assert.equal(requests.length, all.length);
+	assert.equal(requests[1], goal);
+	assert.ok(requests.join("").length <= 40_000);
+	assert.ok(renderRequests(all, 0, 40_000).includes(`\n2. ${goal}\n`));
+});
+
 test("skill files and images do not hide who asked for what", () => {
 	const skill = user('<skill name="tidy" location="/s/tidy.md">\nReferences are relative to /s.\n\nLong text\n</skill>\n\nthe parser');
 	const image = { type: "image", data: "AA==", mimeType: "image/png" };

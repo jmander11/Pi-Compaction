@@ -64,7 +64,7 @@ After the model's text, the summary has these sections, written by code:
 
 | Section | Content |
 |---|---|
-| User requests | Every request so far, word for word, oldest first. Over the budget (40,000 characters, and about a tenth of the window), the longest between the first and the newest lose their middle, only as much as needed. The first and the newest stay whole unless the others would get less than a quarter of the budget. If even 160 characters each do not fit, the oldest between them are left out and counted. A line above the list says that it is history |
+| User requests | Every request so far, word for word, oldest first. Over the budget (40,000 characters, and about a tenth of the window), the longest between the first and the newest lose their middle, only as much as needed. The first and the newest stay whole unless the others would get less than a quarter of the budget, or, when there are many, less than 160 characters each (up to three quarters of the budget). If even 160 characters each do not fit, the oldest between them are left out and counted. A line above the list says that it is history |
 | Files modified, files read | From `edit`, `write` and `read` calls. Files changed only by shell commands are not listed |
 | Test and build commands | The last run of each: passed, failed with its first error line, or not visible. A failure hidden by a pipe is recognized, and a result older than the last edit says so |
 

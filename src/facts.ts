@@ -292,7 +292,8 @@ function longestFitting(texts: readonly string[], room: number): number {
 /**
  * The requests within `max` characters. Over the limit, the longest of those between the first and
  * the newest lose their middle, only as much as needed. The first and the newest stay whole, unless
- * that leaves the others less than a quarter of the limit. When even short beginnings and ends
+ * that leaves the others less than a quarter of the limit, or less than their shortest forms need
+ * (up to three quarters). When even short beginnings and ends
  * do not fit, the oldest between the first and the newest are left out and counted.
  */
 export function boundRequests(
@@ -308,7 +309,9 @@ export function boundRequests(
 		const longest = longestFitting(texts, room);
 		return texts.map((text) => headAndTail(text, longest));
 	};
-	const [first = "", ...newest] = cut(ends, max - Math.min(size(between), Math.floor(max / 4)));
+	// Many requests need more than a quarter: enough for each one's shortest form, up to three quarters.
+	const reserve = Math.max(max / 4, Math.min((max * 3) / 4, between.length * MIN_SHORTENED_CHARS));
+	const [first = "", ...newest] = cut(ends, max - Math.min(size(between), Math.floor(reserve)));
 	const room = max - size([first, ...newest]);
 	const middle = cut(between, room);
 	let left = size(middle);
