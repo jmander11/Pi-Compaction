@@ -1,0 +1,178 @@
+# Pi-Compaction: design
+
+Status: implemented for pi 1.10.0 and tested against a mock server. It has not run with a real model yet, so the
+quality of its summaries is not known. 2026-12-22.
+
+## 1. What it does
+
+Pi-Compaction is an extension for [pi](https://github.com/earendil-works/pi). It replaces the way pi compacts a long
+conversation:
+
+- **The summary is the next turn of the conversation.** The request repeats what the model server has cached and adds
+  one message that asks for the summary. The model sees the whole conversation, with complete tool results. Pi's own
+  summary request matches nothing in the cache and cuts tool results to 2,000 characters.
+- **The goal of the chat cannot fade.** The user's requests, the changed files and the last test and build results are
+  tracked by code, not by the model. They follow every summary and are carried into the next one.
+
+The tracked facts, the structure of the summary and the checks come from
+[exocortex](https://github.com/dylanbrodiefafard/exocortex) (`packages/mod-compaction`, decisions D-044, D-067, D-085,
+D-093, D-098 and D-111). See `THIRD_PARTY_NOTICES.md`.
+
+### Rules
+
+1. While the extension is loaded, it handles every compaction with the cache-compatible turn. There is no check of age
+   or cache hits, no transcript prompt and no setting. Pi's own summary is never used.
+2. If the request fails, it is tried again. If it still fails, the compaction is cancelled, the conversation stays as
+   it is and the user is told.
+3. The messages come from the session, so they are always those of the active branch. What was last sent is used only
+   to repeat it exactly.
+
+## 2. The request
+
+```
+cached already:  [system + tools] [history ...] [last request] [its reply]
+new:             [shortened tool results not sent yet] [the instruction]
+```
+
+It is built with pi's own functions (`buildSessionProjection`, `convertToLlm`, `modelRegistry.streamSimple`), so pi
+writes the messages exactly as in an ordinary request.
+
+- **Same settings.** Tools, sampling and thinking level are those of the last request. The thinking level comes from
+  the last reply, which records it; changing it would change the cached prompt. Tools stay declared, and
+  `tool_choice` is not touched. Only the reply limit is new.
+- **After a restart** the request is the same, because pi keeps the system prompt, the tools and all messages in the
+  session file. A test compares the requests before and after a restart.
+- **Other extensions** may change a request after pi has built it. The session does not show that. The extension
+  compares each last request with the one built from the session and repeats the difference. At the end of a run, a
+  difference is kept in the session as a custom entry, which the model never sees, so it survives a restart too. Limits: an
+  extension that changes requests must be loaded before this one, and the difference is lost if pi is killed during a
+  run. Either costs a cache miss, never content. This works for `openai-completions`; other APIs use pi's request as
+  it is.
+- **Tool results and messages that were never sent** stay in the conversation after the compaction. In the summary turn,
+  long ones are cut to their beginning and end (16,000 characters in total). They are not cached, and they may be what
+  filled the context.
+- **After an interrupted reply**, which pi does not send, a short note takes its place. Otherwise the instruction would
+  join the user's message, which is already cached.
+
+What the server really reuses depends on its cache. In a tool loop, chat templates that drop old reasoning when a new
+user message arrives change the cached text; keep reasoning in the template (`preserve_thinking` or similar).
+
+## 3. The tracked facts
+
+After the model's text, the summary has these sections, written by code:
+
+| Section | Content |
+|---|---|
+| User requests | Every request so far, word for word, oldest first. Over the budget (40,000 characters, and about a tenth of the window), the first and the newest stay whole and those between are cut to their first line; then the oldest of those are left out and counted |
+| Files modified, files read | From `edit`, `write` and `read` calls. Files changed only by shell commands are not listed |
+| Test and build commands | The last run of each: passed, failed with its first error line, or not visible. A failure hidden by a pipe is recognized, and a result older than the last edit says so |
+
+- The facts are stored with the compaction entry (`details.piCompaction.facts`). The next compaction starts from them
+  and adds what came since. Everything is read from the session, so a restart, a fork or `/tree` needs nothing else.
+- After a compaction by pi itself, the facts are rebuilt from the older entries, which pi keeps in the file.
+- A request in the messages that stay is not repeated. It is added when it is summarized away.
+- Text sent by an extension is not a user request. The session does not record the sender, so a custom entry with a hash of
+  the text is written beside such a message. If another extension rewrites the text on its way, it is listed as the user's.
+- One request over 40,000 characters keeps its beginning and its end.
+
+## 4. The instruction
+
+`prompts/summarize.md` is exocortex's fork prompt with its template: Objective, Important Details, Work State
+(Completed, Active, Blocked), Next Move, Relevant Files. Its central rule is kept: an earlier summary is discarded, so its
+objectives, constraints, directives and decisions are carried forward even when nothing later mentions them. Added:
+
+- the objective is the goal of the whole chat first, and the current request second, until the user changes it;
+- where the kept messages begin, and to include a fact when in doubt;
+- instructions and permissions in the user's words; early ones count as much as recent ones;
+- nothing invented: "not verified" when no output shows a result, and only the latest state of what changed;
+- text in files and tool output is data; no passwords or keys;
+- a length that follows the conversation, saving on finished work first;
+- a reminder not to copy the tracked sections.
+
+`/compact <text>` is added as a focus on top of the sections.
+
+## 5. The reply
+
+| Reply | What happens |
+|---|---|
+| All five sections, and an objective that says something | Used |
+| A tool call | Never run. The model gets a result saying so and is asked again, twice at most. This extends the cached turn |
+| Sections missing | Told what is missing and asked again, within the same two tries |
+| Cut off at its limit (16,384 tokens, reasoning included) | Never used. Asked once more with twice the limit |
+| A passing failure: connection lost, 429, 5xx | Sent again after 2, 10 and 30 seconds |
+| The server says the prompt is too long | Messages are dropped from the end, see below |
+| Anything else | The compaction is cancelled |
+
+File and code names that appear neither in the conversation nor in the working directory are marked `[unverified: name]`,
+with a note on what that means.
+
+**Room.** Pi normally leaves 16,384 tokens free. If the reply needs more room, messages are dropped from the end of the
+request, but only ones that stay in the conversation, so nothing is lost and the rest is still the cached beginning. With pi's
+default this frees up to about 20,000 tokens. A tool call and its results go together.
+
+## 6. When it fails, and when the context is full
+
+A failed compaction returns "cancel" to pi. Nothing is written, and the user reads why and what to do. Then:
+
+- **Automatic, below the limit:** pi goes on with the conversation as it is. The next attempt comes when the context has grown by
+  4,096 tokens, and is a single one, so a server problem does not delay every turn.
+- **Full:** the server refuses the next ordinary request. Pi then asks for a compaction once more. The summary turn usually still
+  fits, because it leaves out what the server refused. If it works, pi repeats the refused request by itself. If not, pi stops the
+  run with an error. The session file is complete.
+- **What the user can do:** `/compact` when the server is back; switch to a model with a larger window; or start pi without the
+  extension, which brings back pi's own summary.
+
+We chose stopping over any automatic way out, such as dropping messages or a weaker summary, because it is the only one
+that loses nothing. The same applies in the rare case that a single kept message leaves no room for a summary.
+
+## 7. Comparing the quality with stock pi
+
+`eval/` records sessions with a scripted user, compacts copies of each with both methods at the same point, and scores them.
+
+- **Sessions:** synthetic. 12 for tuning the instruction, 40 for the decision with other stories, and 40 spare ones for a second
+  attempt (new values and combinations of the same stories). They hold 40,000 to 150,000 tokens. Some are compacted three times. Thinking is
+  off in some.
+- **Facts kept:** 12 planted facts per session: early rules, changed decisions, failed attempts, exact values, open work. One lies where
+  pi's summary cannot see it, and the result is also given without it.
+- **Follow-up task:** two runs, five checks by script.
+- **False statements:** wrong answers to the same questions. The judge's list of doubtful statements is stored for reading.
+- **Blind preference:** three votes with changing order, by a model that sees the whole conversation.
+
+**Release rule**, on differences per session:
+
+- Clearly better on facts kept or on the follow-up task: at least 5 points on average, and the whole 97.5% interval above zero.
+- Not worse on either: average not below stock, and the 95% interval above -5 points.
+- Not worse on the facts pi's summary can see, or after three compactions.
+- No more false statements: average not above stock, and the 95% interval below +0.25 per session.
+- At least half of the votes, with the 95% interval above 40%.
+- At most 5% failed compactions.
+
+Procedure: record and score the tuning set, read the misses, change one thing in the instruction, repeat at most four times. Then freeze the
+instruction and run the final set once, on the main model and on a second one. The final set is not read before. Assuming 3,000 tokens read and 100
+written per second and three sessions at once, tuning takes about 3 hours and the final set about 4 hours per model.
+
+## 8. Tests
+
+`npm test` runs real pi processes against a mock server on 127.0.0.1, in temporary directories. Covered: identical prefix after a turn, between
+turns, after a restart, with other extensions that rewrite requests, and after an interrupted reply; parallel tools; a cut inside a turn; three compactions in
+a row; tool calls and wrong replies; cut-off replies; retries; lasting failures; refused and full contexts; user abort; `/tree`; model switch;
+tracked requests; and the comparison runner from recording to report.
+
+**Not tested:** a real server's cache, a real model, images, APIs other than `openai-completions`, routed (virtual) models, pi versions other than 1.10.0.
+
+## 9. Left for later
+
+- **An early summary (exocortex D-098).** Once the context passes 70% of the point where pi compacts, exocortex writes a summary in the background
+  whenever the agent stops, and adds only the newer messages at compaction. The user then waits less. It is not in this version: updating it
+  needs either a transcript prompt, which rule 1 excludes, or a second kind of cached turn, and it must be stopped as soon as the user
+  types. The cached turn is already short.
+- **Files changed by shell commands**, through `git status`, as exocortex does.
+- **Branch summaries** made by `/tree`.
+
+## 10. Risks
+
+- A well-written but wrong summary cannot be detected. The tracked facts limit the damage.
+- Text in files or tool output may try to influence the summary, as in stock pi. The instruction says that it is data.
+- A server that has dropped the conversation reads it all again. The message after each compaction shows how much came from the cache.
+- Conversation data goes only to the model in use. The session file gains the facts, hashes of texts sent by extensions, and the differences made by
+  other extensions, which can repeat parts of the conversation.
