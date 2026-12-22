@@ -4,20 +4,37 @@ An extension for [pi](https://github.com/earendil-works/pi) that writes the comp
 conversation. The model server can reuse its cache, the model sees everything, and the user's requests, changed files and last test
 results follow every summary word for word. [DESIGN.md](DESIGN.md) explains how and why.
 
-Made for pi 1.10.0. It has been tested with a mock server only.
+Made for pi 1.10.0.
 
-## Use
+## Install
 
 ```
-pi -e /path/to/Pi-Compaction        # for one run
-pi install /path/to/Pi-Compaction   # always
-pi remove /path/to/Pi-Compaction
+pi install git:github.com/jmander11/Pi-Compaction
 ```
+
+Or from a clone:
+
+```
+git clone https://github.com/jmander11/Pi-Compaction
+pi install ./Pi-Compaction      # always
+pi -e ./Pi-Compaction           # for one run only
+```
+
+`pi remove` with the same source uninstalls it.
 
 There are no settings. While it is loaded, it handles every compaction, automatic ones and `/compact`. If a summary cannot be
 had, the conversation stays as it is and a message says why. After each compaction, a message shows how much of the prompt came from the cache.
 
 If another extension changes requests before they are sent, load it before this one. Use only one compaction extension.
+
+## What is not proven, and limits
+
+- **Summary quality compared with stock pi has not been measured.** The tools for it are in `eval/`.
+- **Real server:** not tested yet.
+- Changes that other extensions make to requests are repeated only with OpenAI-style chat completions. With other APIs the summary still works, but
+  such changes can cost the cache.
+- The user's requests are kept word for word only up to a limit: 40,000 characters in total, or about a tenth of the context window if that is
+  less. Beyond it, the longest lose their middle, and with very many requests the oldest after the first are left out.
 
 ## Tests
 
@@ -46,6 +63,19 @@ run report     # the table and the release rule
 
 Each finished step is kept, so an interrupted run can be started again. Use another `--out` directory after changing the instruction, and copy the recorded
 sessions there. `--judge provider/id` lets another model vote. `--set final` is for the decision and is used once.
+
+## Checking a real server
+
+A short check with a made-up session of about 40,000 tokens, once with thinking off and once with it on. It takes up to 15 minutes and sends one request at a time.
+
+```
+node eval/live.mjs --url http://host:port/v1 --model NAME
+```
+
+It compacts twice, with a restart of pi in between. It passes if the server reports at least 95% of each summary prompt as cached, the messages
+before it are repeated exactly, the goal survives, the session is intact and no request fails. `--key-env NAME` names an environment variable with the
+server's key, and `--context N` gives its window. Pi runs with a home directory of its own under the system's temporary directory. The model can use files only in
+its working directory there and can run only one fixed script. The sessions and numbers stay in that temporary directory.
 
 ## License
 
