@@ -410,12 +410,18 @@ test("the cached conversation is left alone, and a server that refuses the field
 });
 
 test("the cached conversation is left alone after passing failures too", async (t) => {
-	for (const [status, fields] of [[503, [1, 1, 1, 1]], [429, [1, 1, 1, 0]]]) {
-		const { mock, start } = await setup(t, { reply: replies([], () => ({ status, error: "busy" })) });
+	const cases = [
+		[[503, 503, 503, 503], [1, 1, 1, 1]],
+		[[429, 429, 429, 429], [1, 1, 0, 0]],
+		[[503, 429, 503, 503], [1, 1, 1, 0]],
+	];
+	for (const [codes, fields] of cases) {
+		const left = [...codes];
+		const { mock, start } = await setup(t, { reply: replies([], () => ({ status: left.shift(), error: "busy" })) });
 		const pi = start();
 		await pi.prompt("Go.");
 		await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
-		assert.deepEqual(summaries(mock).map((r) => Number("ninfer" in r.body)), fields, String(status));
+		assert.deepEqual(summaries(mock).map((r) => Number("ninfer" in r.body)), fields, String(codes));
 	}
 	const list = [{ text: "## Obj", drop: true }, { text: summaryText() }];
 	const { mock, start } = await setup(t, { reply: replies([], () => list.shift()) });

@@ -95,6 +95,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let overflows = 0;
 	let corrections = 0;
 	let failures = 0;
+	let busy = 0;
 	let requests = 0;
 	let usage: Usage | undefined;
 	let prompt: PromptUse | undefined;
@@ -170,10 +171,11 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			}
 			const delay = RETRY_DELAYS_MS[failures];
 			const passing = isRetryableAssistantError(reply);
-			// The field may be the reason: a server can reject it, or be too busy for a second copy. The
-			// last try after a 429 goes without it; after a lost connection or a 5xx it stays.
+			// The field may be the reason: a server can reject it, or have no room for a second copy. It goes
+			// after the second 429, or the first if only one try is left; lost connections and 5xx leave it.
+			if (TOO_BUSY.test(reply.errorMessage ?? "")) busy += 1;
 			const last = ask.once || failures === RETRY_DELAYS_MS.length - 1;
-			const withoutField = apart && (!passing || (last && TOO_BUSY.test(reply.errorMessage ?? "")));
+			const withoutField = apart && (!passing || busy > 1 || (last && busy > 0));
 			if (withoutField) apart = false;
 			if (ask.once || delay === undefined || !passing) {
 				if (withoutField) continue;
