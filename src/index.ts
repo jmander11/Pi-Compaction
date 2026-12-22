@@ -1,0 +1,175 @@
+import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import { type Answer, askForSummary } from "./ask.ts";
+import { collectFacts, DETAILS_KEY, ORIGIN_ENTRY, textHash } from "./facts.ts";
+import { renderSummary } from "./render.ts";
+import { evidenceOf, markUnverified } from "./summary.ts";
+import { conversation, type Item, lastReply, prepareEnd } from "./turn.ts";
+import { apply, dryRun, hasCacheMarks, sharedMessages, type Payload, WIRE_ENTRY, WireTracker } from "./wire.ts";
+
+/** After a failed automatic compaction, the context must grow by this much before the next one is tried. */
+const GROWTH_AFTER_FAILURE_TOKENS = 4_096;
+
+/**
+ * Compaction as the next turn of the conversation. While this extension is loaded it handles every
+ * compaction, and pi's own summary is never used: when no summary can be had, the compaction is
+ * cancelled and the conversation stays as it is.
+ */
+export default function piCompaction(pi: ExtensionAPI): void {
+	const wire = new WireTracker();
+	/** The context's size at the last compaction that failed. */
+	let failedAt: number | undefined;
+
+	pi.on("session_start", () => {
+		wire.forget();
+		failedAt = undefined;
+	});
+
+	pi.on("input", (event) => {
+		// The session does not say who sent a user message, so this is noted beside it.
+		if (event.source === "extension") pi.appendEntry(ORIGIN_ENTRY, { hash: textHash(event.text) });
+	});
+
+	pi.on("before_provider_request", (event, ctx) => {
+		wire.record(ctx, event.payload);
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		const model = ctx.model;
+		if (!model) return;
+		const branch = ctx.sessionManager.getBranch();
+		const items = conversation(branch, "", blocksImages(pi));
+		await wire.persist(branch, model, builder(ctx, model, items, optionsFor(pi, ctx, items)), (delta) =>
+			pi.appendEntry(WIRE_ENTRY, delta),
+		);
+	});
+
+	pi.on("session_before_compact", async (event, ctx) => {
+		const { preparation, reason, signal } = event;
+		const tokens = preparation.tokensBefore;
+		if (reason === "threshold" && failedAt !== undefined) {
+			// Between two turns pi asks every time. A smaller context means it was compacted or changed.
+			if (tokens >= failedAt && tokens < failedAt + GROWTH_AFTER_FAILURE_TOKENS) return { cancel: true };
+		}
+		let answer: Answer;
+		try {
+			answer = await summarize(pi, ctx, wire, event, failedAt !== undefined && reason === "threshold");
+		} catch (error) {
+			// Without a result pi would write its own summary.
+			answer = { failed: error instanceof Error ? error.message : String(error) };
+		}
+		if (signal.aborted) return { cancel: true };
+		if ("failed" in answer) {
+			failedAt = tokens;
+			tell(ctx, failureText(answer.failed), "error");
+			return { cancel: true };
+		}
+		failedAt = undefined;
+		const facts = collectFacts(event.branchEntries, preparation.firstKeptEntryId, ctx.cwd);
+		const { total, cached } = answer.prompt;
+		tell(
+			ctx,
+			cached > 0
+				? `Compaction: ${cached.toLocaleString("en")} of ${total.toLocaleString("en")} prompt tokens came from the cache.`
+				: `Compaction: ${total.toLocaleString("en")} prompt tokens; the server reported none of them as cached.`,
+			"info",
+		);
+		return {
+			compaction: {
+				summary: renderSummary(answer.summary, facts, ctx.model?.contextWindow),
+				firstKeptEntryId: preparation.firstKeptEntryId,
+				tokensBefore: tokens,
+				usage: answer.usage,
+				details: {
+					readFiles: [...facts.filesRead],
+					modifiedFiles: [...facts.filesModified],
+					[DETAILS_KEY]: { facts, prompt: answer.prompt, requests: answer.requests },
+				},
+			},
+		};
+	});
+}
+
+interface CompactEvent {
+	readonly preparation: { readonly firstKeptEntryId: string };
+	readonly branchEntries: readonly SessionEntry[];
+	readonly customInstructions?: string | undefined;
+	readonly signal: AbortSignal;
+}
+
+async function summarize(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	wire: WireTracker,
+	event: CompactEvent,
+	once: boolean,
+): Promise<Answer> {
+	const model = ctx.model;
+	if (!model) return { failed: "no model is selected" };
+	const branch = event.branchEntries;
+	const all = conversation(branch, event.preparation.firstKeptEntryId, blocksImages(pi));
+	const options = optionsFor(pi, ctx, all);
+	const build = builder(ctx, model, all, options);
+	const known = await wire.delta(branch, model, build);
+	const ordinary = known?.built ?? (model.api === "openai-completions" ? await build(branch.length) : undefined);
+	const items = prepareEnd(all, model);
+	const answer = await askForSummary({
+		stream: (...args) => ctx.modelRegistry.streamSimple(...args),
+		model,
+		items,
+		options,
+		focus: event.customInstructions?.trim() || undefined,
+		signal: event.signal,
+		once,
+		finish: (payload) => {
+			const turn = payload as Payload;
+			if (!ordinary || !Array.isArray(turn["messages"]) || hasCacheMarks(turn)) return undefined;
+			return apply(turn, ordinary, known?.delta, sharedMessages(turn, ordinary));
+		},
+		progress: (text) => tell(ctx, `Compaction: ${text}.`, "info"),
+	});
+	if ("failed" in answer) return answer;
+	const evidence = evidenceOf([all.map((item) => item.message), event.customInstructions]);
+	return { ...answer, summary: markUnverified(answer.summary, evidence, ctx.cwd) };
+}
+
+/** Builds the ordinary request for the conversation up to an entry, without sending it. */
+function builder(ctx: ExtensionContext, model: Model<Api>, items: readonly Item[], options: SimpleStreamOptions) {
+	return (leafIndex: number): Promise<Payload | undefined> =>
+		dryRun(
+			(...args) => ctx.modelRegistry.streamSimple(...args),
+			model,
+			items.filter((item) => item.index <= leafIndex).map((item) => item.message),
+			options,
+		);
+}
+
+/** The options of an ordinary request that change what is sent. The thinking level is that of the last reply: it is part of the cached prompt. */
+function optionsFor(pi: ExtensionAPI, ctx: ExtensionContext, items: readonly Item[]): SimpleStreamOptions {
+	const reply = lastReply(items) as { thinkingLevel?: ReturnType<ExtensionAPI["getThinkingLevel"]> } | undefined;
+	const level = reply?.thinkingLevel ?? pi.getThinkingLevel();
+	const { thinkingBudgets, transport } = pi.getSettings();
+	return {
+		sessionId: ctx.sessionManager.getSessionId(),
+		disableContinuation: true,
+		...(level === "off" ? {} : { reasoning: level }),
+		...(thinkingBudgets ? { thinkingBudgets } : {}),
+		...(transport ? { transport } : {}),
+	};
+}
+
+function blocksImages(pi: ExtensionAPI): boolean {
+	return pi.getSettings().images?.blockImages ?? false;
+}
+
+function failureText(why: string): string {
+	return (
+		`Compaction failed: ${why}. The conversation is unchanged. Run /compact to try again. ` +
+		"If the context is full, switch to a model with a larger window first, or start pi without this extension to use its own summary."
+	);
+}
+
+function tell(ctx: ExtensionContext, text: string, kind: "info" | "error"): void {
+	if (ctx.hasUI) ctx.ui.notify(text, kind);
+	else if (kind === "error") process.stderr.write(`${text}\n`);
+}

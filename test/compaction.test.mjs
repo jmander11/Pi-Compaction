@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { sessionEntries } from "../eval/pi-rpc.mjs";
+import { isStockSummary, summaryText, textOf } from "./support/mock.mjs";
+import { setup, support } from "./support/setup.mjs";
+
+const REQUESTS = "## User requests (verbatim, oldest first)";
+const PER_REPLY = ["messages", "max_tokens"];
+
+/** The summary request repeats the ordinary one before it exactly and only adds messages. */
+function assertExtends(summary, ordinary) {
+	const count = ordinary.body.messages.length;
+	assert.deepEqual(summary.body.messages.slice(0, count), ordinary.body.messages);
+	assert.ok(summary.body.messages.length > count);
+	const fields = (body) => Object.fromEntries(Object.entries(body).filter(([key]) => !PER_REPLY.includes(key)));
+	assert.deepEqual(fields(summary.body), fields(ordinary.body));
+}
+
+const summaries = (mock) => mock.requests.filter((request) => request.summary);
+const ordinary = (mock) => mock.requests.filter((request) => !request.summary);
+const compactions = (file) => sessionEntries(file).filter((entry) => entry.type === "compaction");
+const notes = (pi) => pi.events.filter((e) => e.type === "extension_ui_request" && e.method === "notify").map((e) => e.message);
+const neverStock = (mock) => assert.ok(!mock.requests.some((request) => isStockSummary(request.body)));
+
+/** Answers summaries with a summary and everything else with `next`'s replies in turn. */
+function replies(list, summary = () => ({ text: summaryText() })) {
+	const left = [...list];
+	return (request) => (request.summary ? summary(request) : (left.shift() ?? { text: "ok" }));
+}
+
+test("a compaction after a turn continues the last request and keeps the requests", async (t) => {
+	const { mock, start } = await setup(t, {
+		reply: replies([{ text: "First answer.", reasoning: "Thinking about it." }, { text: "Second answer." }]),
+	});
+	const pi = start({ thinking: "medium" });
+	await pi.prompt("Port the parser to Rust.\nNever change files under generated/.");
+	await pi.prompt("Start with the lexer.");
+	await pi.send({ type: "compact", customInstructions: "the lexer tables" });
+	const [summary] = summaries(mock);
+	assertExtends(summary, ordinary(mock).at(-1));
+	const last = textOf(summary.body.messages.at(-1));
+	assert.match(last, /the lexer tables/);
+	assert.match(last, /starting with the \w+ message that begins/);
+	assert.doesNotMatch(last, /\{\{/);
+	assert.equal(textOf(summary.body.messages.at(-2)), "Second answer.");
+	assert.match(notes(pi).join("\n"), /prompt tokens came from the cache/);
+
+	const [entry] = compactions(await pi.sessionFile());
+	assert.ok(entry.summary.startsWith("## Objective"));
+	assert.match(entry.summary, /1\. Port the parser to Rust\.\nNever change files under generated\/\./);
+	await pi.prompt("Go on.");
+	const next = ordinary(mock).at(-1).body.messages;
+	assert.ok(textOf(next[1]).includes(entry.summary));
+	assert.equal(next[0].content, ordinary(mock)[0].body.messages[0].content);
+	neverStock(mock);
+});
+
+test("between turns, unsent parallel tool results are shortened and the prefix is untouched", async (t) => {
+	const { mock, start } = await setup(t, {
+		window: 40_000,
+		keep: 2_000,
+		reply: replies([
+			{ text: "Writing.", calls: [["write", { path: "a.txt", content: "a line of text\n".repeat(300) }], ["bash", { command: "echo short" }]] },
+			{ calls: [["bash", { command: "head -c 48000 /dev/zero | tr '\\0' a" }], ["bash", { command: "head -c 48000 /dev/zero | tr '\\0' b" }]] },
+			{ text: "Done." },
+		]),
+	});
+	const pi = start();
+	await pi.prompt("Write the file and read it.");
+	const [summary] = summaries(mock);
+	const at = mock.requests.indexOf(summary);
+	assertExtends(summary, mock.requests[at - 1]);
+	const tools = summary.body.messages.slice(mock.requests[at - 1].body.messages.length).filter((m) => m.role === "tool");
+	assert.equal(tools.length, 2);
+	for (const tool of tools) assert.ok(textOf(tool).length < 9_000 && /stays in the conversation/.test(textOf(tool)));
+	const next = mock.requests[at + 1].body.messages.filter((m) => m.role === "tool");
+	assert.equal(next.filter((m) => textOf(m).length > 40_000).length, 2, "the kept results reach the model whole");
+	const [entry] = compactions(await pi.sessionFile());
+	assert.match(entry.summary, /## Files modified\n\n- a\.txt/);
+	neverStock(mock);
+});
+
+test("a cut inside a turn needs one request and keeps the turn's request", async (t) => {
+	const calls = Array.from({ length: 6 }, (_, i) => ({ calls: [["bash", { command: `echo step ${i}; head -c 4000 /dev/zero | tr '\\0' z` }]] }));
+	const { mock, start } = await setup(t, { keep: 2_500, reply: replies([...calls, { text: "All steps done." }]) });
+	const pi = start();
+	await pi.prompt("Run the six steps of the migration.");
+	await pi.send({ type: "compact" });
+	assert.equal(summaries(mock).length, 1);
+	assertExtends(summaries(mock)[0], ordinary(mock).at(-1));
+	const file = await pi.sessionFile();
+	const [entry] = compactions(file);
+	const kept = sessionEntries(file).find((e) => e.id === entry.firstKeptEntryId);
+	assert.equal(kept.message.role, "assistant");
+	assert.match(textOf(summaries(mock)[0].body.messages.at(-1)), /starting with the assistant message that calls bash/);
+	assert.match(entry.summary, /1\. Run the six steps of the migration\./);
+});
+
+test("repeated compaction keeps every request once, files and the last test results", async (t) => {
+	const { mock, start } = await setup(t, {
+		reply: replies([
+			{ calls: [["write", { path: "src/a.py", content: "a = 1\n" }]] },
+			{ calls: [["bash", { command: "python3 -m unittest nothing_here 2>&1" }]] },
+			{ text: "The test fails." },
+			{ text: "Noted." },
+			{ calls: [["bash", { command: "make test || true; make build" }]] },
+			{ text: "No makefile." },
+		]),
+	});
+	const pi = start();
+	const goal = "Goal of the whole chat: ship version 2 on 14 March with port 48213.";
+	await pi.prompt(goal);
+	await pi.send({ type: "compact" });
+	await pi.prompt("continue");
+	await pi.send({ type: "compact" });
+	await pi.prompt("continue");
+	await pi.send({ type: "compact" });
+	const file = await pi.sessionFile();
+	const all = compactions(file);
+	assert.equal(all.length, 3);
+	const text = all[2].summary;
+	assert.equal(text.split(goal).length, 2);
+	assert.match(text, /\n2\. continue\n3\. continue\n/);
+	assert.match(text, /## Files modified\n\n- src\/a\.py/);
+	assert.match(text, /whose last run failed\n\n- `python3 -m unittest nothing_here 2>&1` → exit 1/);
+	assert.match(text, /make test \|\| true; make build/);
+	for (const summary of summaries(mock).slice(1)) assertExtends(summary, mock.requests[mock.requests.indexOf(summary) - 1]);
+	neverStock(mock);
+});
+
+test("after a restart the summary request still continues the last request", async (t) => {
+	const list = [
+		{ text: "One.", reasoning: "Some thought.", calls: [["bash", { command: "echo hi" }]] },
+		{ text: "Two.", reasoning: "More thought." },
+	];
+	const { mock, start } = await setup(t, { reply: replies(list) });
+	const first = start({ thinking: "high" });
+	await first.prompt("Do the first thing.");
+	const file = await first.sessionFile();
+	await first.stop();
+	const second = start({ session: file, thinking: "low" });
+	await second.send({ type: "compact" });
+	assertExtends(summaries(mock)[0], ordinary(mock).at(-1));
+	assert.equal(summaries(mock)[0].body.reasoning_effort, "high");
+	assert.equal(compactions(file).length, 1);
+});
+
+for (const restart of [false, true]) {
+	test(`changes made by other extensions are repeated${restart ? " after a restart" : ""}`, async (t) => {
+		const { mock, start } = await setup(t, {
+			before: [support("rewriter.ts")],
+			reply: replies([{ text: "One." }, { text: "Two." }, { text: "Three." }]),
+		});
+		let pi = start();
+		await pi.prompt("First REMOVE-ME.");
+		await pi.prompt("Second SECRET word.");
+		await pi.prompt("Third.");
+		const last = ordinary(mock).at(-1);
+		assert.ok(!last.prompt.includes("SECRET") && !last.prompt.includes("REMOVE-ME"), "the test extension works");
+		assert.equal(last.body.extra_field, 7);
+		if (restart) {
+			const session = await pi.sessionFile();
+			await pi.stop();
+			pi = start({ session });
+		}
+		await pi.send({ type: "compact" });
+		assertExtends(summaries(mock)[0], last);
+	});
+}
+
+test("requests of extensions are not listed as the user's", async (t) => {
+	const { mock, start } = await setup(t, { before: [support("sender.ts")], reply: replies([]) });
+	const pi = start();
+	await pi.prompt("The user's request.");
+	const from = pi.events.length;
+	await pi.send({ type: "prompt", message: "/send-as-extension" });
+	await pi.waitFor((e) => e.type === "agent_settled", { from });
+	await pi.prompt("The newest request.");
+	await pi.prompt("Kept.");
+	await pi.send({ type: "compact" });
+	const [entry] = compactions(await pi.sessionFile());
+	assert.ok(summaries(mock)[0].prompt.includes("Sent by an extension"));
+	assert.doesNotMatch(entry.summary, /Sent by an extension/);
+	assert.match(entry.summary, /1\. The user's request\.\n2\. The newest request\./);
+});
+
+test("a tool call or a wrong reply is corrected within the cached turn", async (t) => {
+	const wrong = [
+		{ text: "Let me look.", calls: [["bash", { command: "touch EXECUTED" }], ["bash", { command: "touch EXECUTED" }]] },
+		{ text: "The work goes well." },
+		{ text: summaryText() },
+	];
+	const { mock, start, work } = await setup(t, { reply: replies([], () => wrong.shift()) });
+	const pi = start();
+	await pi.prompt("Go.");
+	await pi.send({ type: "compact" });
+	const [first, second, third] = summaries(mock);
+	assertExtends(first, ordinary(mock).at(-1));
+	assertExtends(second, first);
+	assertExtends(third, second);
+	assert.equal(second.body.messages.filter((m) => m.role === "tool").length, 2);
+	assert.match(textOf(third.body.messages.at(-1)), /missing: ## Objective/);
+	const { existsSync } = await import("node:fs");
+	assert.ok(!existsSync(`${work}/EXECUTED`));
+	assert.equal(compactions(await pi.sessionFile()).length, 1);
+});
+
+test("a reply cut off at its limit is asked for once more with a larger one", async (t) => {
+	const list = [{ text: summaryText(), finish: "length" }, { text: summaryText("The whole summary") }];
+	const { mock, start } = await setup(t, { maxTokens: 60_000, reply: replies([], () => list.shift()) });
+	const pi = start();
+	await pi.prompt("Go.");
+	await pi.send({ type: "compact" });
+	const [first, second] = summaries(mock);
+	assert.equal(second.body.max_tokens, 2 * first.body.max_tokens);
+	assert.deepEqual(second.body.messages.slice(0, -1), first.body.messages.slice(0, -1));
+	assert.match(compactions(await pi.sessionFile())[0].summary, /The whole summary/);
+});
+
+test("passing failures are tried again", async (t) => {
+	const list = [{ status: 503 }, { text: "## Objective\n- cut", drop: true }, { text: summaryText() }];
+	const { mock, start } = await setup(t, { reply: replies([], () => list.shift()) });
+	const pi = start();
+	await pi.prompt("Go.");
+	await pi.send({ type: "compact" });
+	assert.equal(summaries(mock).length, 3);
+	assert.equal(compactions(await pi.sessionFile()).length, 1);
+});
+
+test("a compaction that keeps failing leaves the conversation as it is", async (t) => {
+	const { mock, start } = await setup(t, { reply: replies([], () => ({ status: 503 })) });
+	const pi = start();
+	await pi.prompt("Go.");
+	const file = await pi.sessionFile();
+	const before = sessionEntries(file);
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+	assert.equal(summaries(mock).length, 4);
+	assert.deepEqual(sessionEntries(file), before);
+	assert.match(notes(pi).at(-1), /Compaction failed: .*The conversation is unchanged/);
+	await pi.prompt("Still there?");
+	const last = ordinary(mock).at(-1);
+	assert.deepEqual(last.body.messages.slice(0, 2), ordinary(mock)[0].body.messages);
+	neverStock(mock);
+});
+
+test("a context the server refuses is compacted and the turn goes on", async (t) => {
+	const { mock, start } = await setup(t, {
+		window: 30_000,
+		// Pi thinks there is room, so only the server's refusal starts the compaction.
+		settings: { compaction: { reserveTokens: 100, keepRecentTokens: 1_000 } },
+		reply: replies([{ text: `Hello. ${"word ".repeat(3_000)}` }, { calls: [["bash", { command: "head -c 30000 /dev/zero | tr '\\0' z" }]] }, { text: "Finished." }]),
+	});
+	mock.window = 10_000;
+	const pi = start();
+	await pi.prompt("Hello, we will look at logs.");
+	await pi.prompt("Print the log.");
+	const file = await pi.sessionFile();
+	assert.equal(compactions(file).length, 1);
+	const summary = summaries(mock).at(-1);
+	assert.ok(summary.total <= mock.window);
+	const sent = ordinary(mock)[1].body.messages;
+	const shared = summary.body.messages.slice(0, -1).slice(0, sent.length);
+	assert.deepEqual(shared, sent.slice(0, shared.length));
+	assert.ok(textOf(ordinary(mock).at(-1).body.messages.at(-1)).length >= 30_000, "the result reaches the model whole");
+	assert.equal(sessionEntries(file).findLast((e) => e.type === "message").message.content[0].text, "Finished.");
+	neverStock(mock);
+});
+
+test("a failed automatic compaction neither stops the run nor is repeated at every turn", async (t) => {
+	const step = { calls: [["bash", { command: "echo more" }]] };
+	const { mock, start } = await setup(t, {
+		window: 40_000,
+		reply: replies(
+			[{ calls: [["bash", { command: "head -c 50000 /dev/zero | tr '\\0' a" }]] }, { calls: [["bash", { command: "head -c 50000 /dev/zero | tr '\\0' a" }]] }, step, step, step, { text: "Done." }],
+			() => ({ status: 400, error: "bad request" }),
+		),
+	});
+	const pi = start();
+	await pi.prompt("Work.");
+	assert.equal(summaries(mock).length, 1);
+	const file = await pi.sessionFile();
+	assert.equal(compactions(file).length, 0);
+	assert.equal(sessionEntries(file).findLast((e) => e.type === "message").message.content[0].text, "Done.");
+	mock.reply = () => ({ text: summaryText() });
+	await pi.send({ type: "compact" });
+	assert.equal(compactions(file).length, 1);
+	neverStock(mock);
+});
+
+test("a full context is cut back only inside the messages that stay", async (t) => {
+	const { mock, start } = await setup(t, { keep: 12_000, reply: replies([]) });
+	const pi = start();
+	for (let i = 0; i < 6; i++) await pi.prompt(`Message ${i}: ${"word ".repeat(2_000)}`);
+	mock.window = summaries(mock).length + ordinary(mock).at(-1).total;
+	await pi.send({ type: "compact" });
+	const accepted = summaries(mock).at(-1).body.messages;
+	const last = ordinary(mock).at(-1).body.messages;
+	const shared = accepted.slice(0, -1);
+	assert.ok(shared.length < last.length);
+	assert.deepEqual(shared, last.slice(0, shared.length));
+	const file = await pi.sessionFile();
+	const [entry] = compactions(file);
+	const users = sessionEntries(file).filter((e) => e.type === "message" && e.message.role === "user");
+	const removed = users.slice(0, users.findIndex((e) => e.id >= entry.firstKeptEntryId));
+	assert.ok(removed.every((e) => accepted.some((m) => textOf(m) === textOf(e.message))));
+});
+
+test("an interrupted reply is replaced by a note, and an interrupted compaction changes nothing", async (t) => {
+	let hang = false;
+	const { mock, start } = await setup(t, {
+		reply: (request) => {
+			if (request.summary) return hang ? { text: "## Obj", hang } : { text: summaryText() };
+			return textOf(request.body.messages.at(-1)).includes("Stop me") ? { text: "I was", hang: true } : { text: "ok" };
+		},
+	});
+	const pi = start();
+	await pi.prompt("Go.");
+	const from = pi.events.length;
+	await pi.send({ type: "prompt", message: "Stop me." });
+	while (ordinary(mock).length < 2) await new Promise((resolve) => setTimeout(resolve, 20));
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	await pi.send({ type: "abort" });
+	await pi.waitFor((e) => e.type === "agent_settled", { from });
+	const file = await pi.sessionFile();
+	hang = true;
+	const compacting = assert.rejects(pi.send({ type: "compact" }));
+	while (summaries(mock).length < 1) await new Promise((resolve) => setTimeout(resolve, 20));
+	await pi.send({ type: "abort" });
+	await compacting;
+	assert.equal(compactions(file).length, 0);
+	hang = false;
+	await pi.send({ type: "compact" });
+	const summary = summaries(mock).at(-1);
+	assertExtends(summary, ordinary(mock).at(-1));
+	assert.equal(textOf(summary.body.messages.at(-2)), "(The reply was interrupted.)");
+	assert.equal(compactions(file).length, 1);
+});
+
+test("only the active branch is summarized, and another model gets the whole conversation", async (t) => {
+	const { mock, start } = await setup(t, { before: [support("sender.ts")], reply: replies([]) });
+	const pi = start();
+	await pi.prompt("Shared start.");
+	await pi.prompt("Abandoned idea.");
+	await pi.send({ type: "prompt", message: "/back-to-start" });
+	await pi.prompt("Better idea.");
+	await pi.send({ type: "set_model", provider: "test", modelId: "other" });
+	await pi.send({ type: "compact" });
+	const [summary] = summaries(mock);
+	assert.equal(summary.body.model, "other");
+	assert.ok(summary.prompt.includes("Shared start.") && summary.prompt.includes("Better idea."));
+	assert.ok(!summary.prompt.includes("Abandoned idea."));
+	assert.doesNotMatch(compactions(await pi.sessionFile())[0].summary, /Abandoned/);
+});

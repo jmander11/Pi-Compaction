@@ -1,0 +1,16 @@
+{
+	"name": "pi-compaction",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Compaction for pi that continues the cached conversation and keeps the user's goals",
+	"license": "GPL-3.0-or-later",
+	"type": "module",
+	"keywords": ["pi-package"],
+	"pi": { "extensions": ["./src/index.ts"] },
+	"files": ["src", "prompts", "README.md", "DESIGN.md", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+	"scripts": { "test": "node --test --test-concurrency=1 test/*.test.mjs" },
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*"
+	}
+}
