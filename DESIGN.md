@@ -62,8 +62,9 @@ writes the messages exactly as in an ordinary request.
   long ones are cut to their beginning and end (16,000 characters in total). They are not cached, and they may be what
   filled the context. The instruction says that only this copy is shortened: otherwise the summary calls the results incomplete, and the
   agent reads the same files again.
-- **After an interrupted reply**, which pi does not send, a short note takes its place. Otherwise the instruction would
-  join the user's message, which is already cached.
+- **A reply that was interrupted or failed** is left out, as pi does, and its tool calls never ran. At the end a short note takes its place. Otherwise the
+  instruction would join the user's message, which is already cached. If the reply had begun, the server had read what came before it, so
+  that is repeated whole, and shortened only when there is no room. An empty one, as after an aborted automatic compaction, does not count.
 
 What the server really reuses depends on its cache. In a tool loop, chat templates that drop old reasoning when a new
 user message arrives change the cached text; keep reasoning in the template (`preserve_thinking` or similar).

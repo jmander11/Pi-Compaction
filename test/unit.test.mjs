@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { piPackage } from "../eval/pi-rpc.mjs";
 import { boundRequests, collectFacts, commandKey, DETAILS_KEY, ORIGIN_ENTRY, parseFacts, textHash } from "../src/facts.ts";
 import { renderRequests, renderSummary } from "../src/render.ts";
 import { markUnverified, parseSummary, renderFollowUp, renderPrompt, withSections } from "../src/summary.ts";
 import { apply, diff, isEmpty } from "../src/wire.ts";
-import { summaryText } from "./support/mock.mjs";
+import { summaryText, textOf } from "./support/mock.mjs";
+
+// Within pi its packages are found by themselves; here they are those of the pi under test.
+const parentURL = pathToFileURL(join(piPackage(), "package.json")).href;
+registerHooks({ resolve: (name, context, next) => next(name, name.startsWith("@earendil-works/") ? { ...context, parentURL } : context) });
+const { prepareEnd } = await import("../src/turn.ts");
 
 let ids = 0;
 const entry = (fields) => ({ id: `e${ids++}`, ...fields });
@@ -154,4 +163,35 @@ test("a difference between built and sent requests can be applied to a longer tu
 	const turn = { ...built, messages: [...built.messages, m(5)], max_tokens: 7 };
 	assert.deepEqual(apply(turn, built, delta, 4), { model: "x", tools: ["b"], max_tokens: 7, messages: [...payload.messages, m(5)] });
 	assert.ok(isEmpty(diff(built, { leafId: "l", model: "k", payload: { ...built, max_tokens: 1 } })));
+});
+
+test("a reply that ended early is left out, and decides whether the result before it was read", () => {
+	const long = "x".repeat(50_000);
+	const open = { type: "toolCall", id: "b", name: "bash", arguments: { command: "rm -r build" } };
+	const kinds = [
+		[[], false],
+		[[{ type: "text", text: "" }], false],
+		[[{ type: "thinking", thinking: "" }], false],
+		[[{ type: "text", text: "It says" }], true],
+		[[{ type: "thinking", thinking: "Hm." }], true],
+		[[open], true],
+	];
+	for (const stopReason of ["aborted", "error"]) {
+		for (const [content, read] of kinds) {
+			for (const tight of [false, true]) {
+				const label = JSON.stringify([stopReason, content, tight]);
+				const messages = [
+					{ role: "user", content: "Go." },
+					{ role: "assistant", content: [{ type: "toolCall", id: "a", name: "read", arguments: {} }], stopReason: "toolUse" },
+					{ role: "toolResult", toolCallId: "a", toolName: "read", content: [{ type: "text", text: long }] },
+					{ role: "assistant", content, stopReason },
+				];
+				const out = prepareEnd(messages.map((message, index) => ({ index, message, kept: true })), {}, tight);
+				assert.equal(out.length, 4, label);
+				assert.ok(!out.some(({ message }) => message.stopReason === stopReason), label);
+				assert.equal(textOf(out[3].message), "(The reply was interrupted.)", label);
+				assert.equal(textOf(out[2].message) === long, read && !tight, label);
+			}
+		}
+	}
 });

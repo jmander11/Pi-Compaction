@@ -67,6 +67,52 @@ test("after an aborted automatic compaction the next one continues the last requ
 	assert.ok(JSON.stringify(mock.requests.at(-1).body.messages).includes("a".repeat(48_000)), "the result reaches the model whole");
 });
 
+test("results before a reply that ended early are repeated whole, and shortened only to make room", async (t) => {
+	const early = {
+		text: { text: "It says", hang: true },
+		"lost connection": { text: "It says", drop: true },
+		thinking: { reasoning: "It is long.", hang: true },
+		"open call": { openCall: true, hang: true },
+	};
+	for (const [name, answer] of Object.entries(early)) {
+		for (const [size, whole] of [[300_000, true], [394_000, false]]) {
+			const label = `${name}, ${size}`;
+			let next = [];
+			const { mock, start } = await setup(t, {
+				window: WINDOW,
+				keep: 13_000,
+				settings: { compaction: { enabled: false, keepRecentTokens: 13_000 }, retry: { enabled: false, provider: { maxRetries: 0 } } },
+				reply: (request) => (request.summary ? { text: summaryText() } : (next.shift() ?? { text: "ok" })),
+			});
+			const pi = start({ thinking: "high" });
+			await pi.prompt("Hello.");
+			await pi.prompt(`Begin. ${"word ".repeat(2_500)}`);
+			next = [{ calls: [["bash", { command: "head -c 49000 /dev/zero | tr '\\0' a" }]], tokens: size }, answer];
+			const turn = pi.prompt("Go on.");
+			if (answer.hang) {
+				while (mock.requests.length < 4) await new Promise((resolve) => setTimeout(resolve, 20));
+				await new Promise((resolve) => setTimeout(resolve, 200));
+				await pi.send({ type: "abort" });
+			}
+			await turn;
+			const last = mock.requests.at(-1).body.messages;
+			assert.equal(textOf(last.at(-1)).length, 49_000, label);
+			await pi.send({ type: "compact" });
+			const summary = mock.requests.at(-1).body.messages;
+			assert.doesNotMatch(JSON.stringify(summary), /It says|It is long|\{\\+"pa/, `${label}: pi never sends such a reply`);
+			assert.equal(mock.requests.filter((request) => request.summary).length, 1, label);
+			assert.equal(textOf(summary.at(-2)), "(The reply was interrupted.)", label);
+			assert.doesNotMatch(textOf(summary.at(-1)), /are not shown to you/, label);
+			const same = whole ? last : last.slice(0, -1);
+			assert.deepEqual(summary.slice(0, same.length), same, label);
+			if (!whole) assert.match(textOf(summary[same.length]), /only this copy lacks its middle/, label);
+			await pi.prompt("What did it say?");
+			assert.ok(JSON.stringify(mock.requests.at(-1).body.messages).includes("a".repeat(48_000)), `${label}: the result stays whole`);
+			await pi.stop();
+		}
+	}
+});
+
 test("missing sections are not asked for when that would leave messages out", async (t) => {
 	const partial = "## Objective\n- Port the parser\n\n## Next Move\n1. Test the lexer";
 	const call = [["bash", { command: "echo short" }]];

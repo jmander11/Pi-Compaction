@@ -43,7 +43,12 @@ export async function startMock(reply) {
 			response.write(`data: ${JSON.stringify({ id: "mock", object: "chat.completion.chunk", model: body.model, choices: choice ? [{ index: 0, ...choice }] : [], ...more })}\n\n`);
 		if (answer.reasoning) send({ delta: { reasoning_content: answer.reasoning } });
 		if (answer.text) send({ delta: { content: answer.text } });
-		if (answer.drop) return response.destroy();
+		if (answer.openCall) send({ delta: { tool_calls: [{ index: 0, id: "open", type: "function", function: { name: "read", arguments: '{"pa' } }] } });
+		if (answer.drop) {
+			// Closed at once, the connection would take what was just written with it.
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			return response.destroy();
+		}
 		if (answer.hang) return;
 		const calls = answer.calls ?? [];
 		calls.forEach(([name, args], index) => {

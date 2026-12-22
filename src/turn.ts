@@ -67,24 +67,37 @@ function isFinished(message: AssistantMessage): boolean {
  * Prepares the end of the conversation for the summary turn.
  * - Tool results and messages that were never sent stay in the conversation word for word after
  *   the compaction. Long ones are shortened here, since they are not cached and may be what
- *   filled the context. An interrupted reply without any content does not count as an answer to
- *   them: it is what stays behind when the user stops a compaction in the middle of a turn.
- * - After a reply the user interrupted, which pi does not send, a short reply takes its place:
- *   the instruction would otherwise join the user's message, which is already cached.
+ *   filled the context.
+ * - Pi never sends a reply that was interrupted or failed, whatever it contains, and did not run its
+ *   tool calls, so it is left out here too. If it has any content, the server had read what came
+ *   before it, which is then repeated whole for the cache. Without content nothing may have been
+ *   sent: that is what stays behind when the user stops a compaction within a turn.
+ * - A short reply takes its place at the end: the instruction would otherwise join the user's
+ *   message, which is already cached.
+ *
+ * With `tight`, room matters more than the cache: less is left of long texts, and what no finished
+ * reply has answered is shortened too.
  */
-export function prepareEnd(items: readonly Item[], model: Model<Api>, unsentChars = MAX_UNSENT_CHARS): Item[] {
+export function prepareEnd(items: readonly Item[], model: Model<Api>, tight = false): Item[] {
+	const unsentChars = tight ? FEW_UNSENT_CHARS : MAX_UNSENT_CHARS;
 	const sent = items.findLastIndex(
-		({ message }) =>
-			message.role === "assistant" && (isFinished(message) || (message.stopReason === "aborted" && message.content.length > 0)),
+		({ message }) => message.role === "assistant" && (isFinished(message) || (!tight && hasContent(message))),
 	);
 	const unsent = items.slice(sent + 1).filter(({ message, kept }) => kept && isInput(message));
 	const share = Math.max(MIN_UNSENT_CHARS, Math.floor(unsentChars / Math.max(1, unsent.length)));
-	const out = items.map((item, i) => (i > sent && item.kept && isInput(item.message) ? shortened(item, share) : item));
+	const out = items
+		.map((item, i) => (i > sent && item.kept && isInput(item.message) ? shortened(item, share) : item))
+		.filter(({ message }) => message.role !== "assistant" || isFinished(message));
 	const last = items.at(-1);
-	if (last?.message.role === "assistant" && last.message.stopReason === "aborted") {
+	if (last?.message.role === "assistant" && !isFinished(last.message)) {
 		out.push({ index: last.index, kept: true, message: replyNote(model, "(The reply was interrupted.)") });
 	}
 	return out;
+}
+
+/** Whether the model had begun to answer. Pi can store an interrupted reply with one empty text. */
+function hasContent(message: AssistantMessage): boolean {
+	return message.content.some((part) => part.type === "toolCall" || (part.type === "text" ? part.text : part.thinking) !== "");
 }
 
 function isInput(message: Message): message is UserMessage | ToolResultMessage {
