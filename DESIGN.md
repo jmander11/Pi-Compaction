@@ -40,7 +40,7 @@ writes the messages exactly as in an ordinary request.
 - **Same settings.** Tools, sampling and thinking level are those of the last request. The thinking level comes from
   the last reply, which records it; changing it would change the cached prompt. Tools stay declared, and
   `tool_choice` is not touched. Only the reply limit and, for
-  one server, a cache field are new.
+  one server, a cache field are new. With other APIs than chat completions pi sets the limit, because it adds the budget for thinking.
 - **The cached conversation is left alone.** With chat completions the request carries `"ninfer": {"cache_write": false}`. A
   NInfer server then answers on a copy. Without it the summary turn would move the cached state behind the instruction, and after an
   aborted or failed compaction the next message would find nothing of the conversation in the cache. Other servers usually ignore

@@ -98,6 +98,18 @@ test("a cut inside a turn needs one request and keeps the turn's request", async
 	assert.match(entry.summary, /1\. Run the six steps of the migration\./);
 });
 
+test("with another API the limit stays above the budget for thinking", async (t) => {
+	const { mock, start } = await setup(t, { reply: replies([]) });
+	const pi = start({ thinking: "high" });
+	await pi.prompt("Go.");
+	await pi.prompt("Go on.");
+	await pi.send({ type: "set_model", provider: "messages", modelId: "mock" });
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i, "the mock does not speak this format");
+	const { max_tokens: limit, thinking, ninfer } = summaries(mock)[0].body;
+	assert.ok(thinking.budget_tokens >= 1_024 && limit >= thinking.budget_tokens + 8_192, `${limit}, ${thinking.budget_tokens}`);
+	assert.equal(ninfer, undefined);
+});
+
 test("repeated compaction keeps every request once, files and the last test results", async (t) => {
 	const { mock, start } = await setup(t, {
 		reply: replies([

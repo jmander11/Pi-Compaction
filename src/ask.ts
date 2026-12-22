@@ -98,7 +98,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let usage: Usage | undefined;
 	let prompt: PromptUse | undefined;
 	let extra: Message[] = [];
-	let apart = model.api === "openai-completions";
+	let apart = true;
 	/** The text of a complete reply that was asked for again. It is used when nothing better comes. */
 	let earlier: Parsed | undefined;
 	/** The summary whose missing sections were asked for. The next reply ends it, whatever it is. */
@@ -141,8 +141,9 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		const messages = items.map((item) => item.message);
 		const instruction = instruct(items);
 		const onPayload = (payload: unknown) => {
-			const turn = withLimit(ask.finish(payload) ?? (payload as Payload), maxTokens);
-			return apart ? { ...turn, ...APART } : turn;
+			const turn = ask.finish(payload) ?? (payload as Payload);
+			if (model.api !== "openai-completions") return turn;
+			return { ...withLimit(turn, maxTokens), ...(apart ? APART : {}) };
 		};
 		const reply = await ask
 			.stream(
@@ -221,7 +222,10 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	}
 }
 
-/** Pi leaves more room unused than a full context has: the limit is the one worked out here. */
+/**
+ * Pi leaves more room unused than a full context has: the limit is the one worked out here. Only for
+ * chat completions: with other APIs pi adds the room for thinking to the limit, which has to stay.
+ */
 function withLimit(payload: Payload, maxTokens: number): Payload {
 	const field = ["max_tokens", "max_completion_tokens"].find((name) => name in payload);
 	return field ? { ...payload, [field]: maxTokens } : payload;

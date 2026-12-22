@@ -31,6 +31,8 @@ export async function setup(t, options = {}) {
 				apiKey: "none",
 				models: [model, { ...model, id: "other", name: "other" }],
 			},
+			// The mock does not answer in this format: only the requests are of interest.
+			messages: { baseUrl: mock.url, api: "anthropic-messages", apiKey: "none", models: [{ ...model, compat: undefined, maxTokens: 64_000 }] },
 		},
 	};
 	const start = (more = {}) => {
