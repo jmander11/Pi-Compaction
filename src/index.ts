@@ -6,10 +6,13 @@ import { renderSummary } from "./render.ts";
 import { evidenceOf, markUnverified } from "./summary.ts";
 import { conversation, FEW_UNSENT_CHARS, type Item, lastReply, prepareEnd } from "./turn.ts";
 import { COMMAND, registerView, SHORTCUT } from "./view.ts";
-import { apply, dryRun, hasCacheMarks, sharedMessages, type Payload, WIRE_ENTRY, WireTracker } from "./wire.ts";
+import { apply, dryRun, hasCacheMarks, modelKey, sharedMessages, type Payload, WIRE_ENTRY, WireTracker } from "./wire.ts";
 
 /** After a failed automatic compaction, the context must grow by this much before the next one is tried. */
 const GROWTH_AFTER_FAILURE_TOKENS = 4_096;
+/** Pi's default for `httpIdleTimeoutMs`, and what it uses for 0 and "disabled". */
+const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
+const NO_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * Compaction as the next turn of the conversation. While this extension is loaded it handles every
@@ -20,16 +23,24 @@ export default function piCompaction(pi: ExtensionAPI): void {
 	const wire = new WireTracker();
 	/** The context's size at the last compaction that failed. */
 	let failedAt: number | undefined;
+	/** The headers of the last ordinary request as other extensions left them. Only in memory: they can hold a login. */
+	let headers: SentHeaders | undefined;
 	registerView(pi);
 
 	pi.on("session_start", () => {
 		wire.forget();
 		failedAt = undefined;
+		headers = undefined;
 	});
 
 	pi.on("input", (event) => {
 		// The session does not say who sent a user message, so this is noted beside it.
 		if (event.source === "extension") pi.appendEntry(ORIGIN_ENTRY, { hash: textHash(event.text) });
+	});
+
+	pi.on("before_provider_headers", (event, ctx) => {
+		// The object itself is kept: handlers of extensions loaded later still change it.
+		headers = ctx.model ? { model: modelKey(ctx.model), values: event.headers } : undefined;
 	});
 
 	pi.on("before_provider_request", (event, ctx) => {
@@ -56,7 +67,7 @@ export default function piCompaction(pi: ExtensionAPI): void {
 		// An error that leaves this handler would make pi write its own summary: every one is a failed compaction.
 		let failure: string;
 		try {
-			const answer = await summarize(pi, ctx, wire, event, failedAt !== undefined && reason === "threshold");
+			const answer = await summarize(pi, ctx, wire, headers, event, failedAt !== undefined && reason === "threshold");
 			if (!("failed" in answer)) {
 				const compaction = compactionOf(answer, event, ctx);
 				if (signal.aborted) return { cancel: true };
@@ -73,6 +84,13 @@ export default function piCompaction(pi: ExtensionAPI): void {
 		tell(ctx, failureText(failure), "error");
 		return { cancel: true };
 	});
+}
+
+type Headers = { [name: string]: string | null };
+
+interface SentHeaders {
+	readonly model: string;
+	readonly values: Headers;
 }
 
 interface CompactEvent {
@@ -103,6 +121,7 @@ async function summarize(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	wire: WireTracker,
+	headers: SentHeaders | undefined,
 	event: CompactEvent,
 	once: boolean,
 ): Promise<Answer> {
@@ -119,7 +138,7 @@ async function summarize(
 		model,
 		items: prepareEnd(all, model),
 		fewer: prepareEnd(all, model, FEW_UNSENT_CHARS),
-		options,
+		options: { ...options, ...connectionOf(pi), ...headersFor(model, headers) },
 		focus: event.customInstructions?.trim() || undefined,
 		signal: event.signal,
 		once,
@@ -157,6 +176,24 @@ function optionsFor(pi: ExtensionAPI, ctx: ExtensionContext, items: readonly Ite
 		...(level === "off" ? {} : { reasoning: level }),
 		...(thinkingBudgets ? { thinkingBudgets } : {}),
 		...(transport ? { transport } : {}),
+	};
+}
+
+/** Sends the headers of the last ordinary request again, but never to another model's server. */
+function headersFor(model: Model<Api>, sent: SentHeaders | undefined) {
+	if (!sent || sent.model !== modelKey(model)) return {};
+	return { transformHeaders: async (): Promise<Headers> => ({ ...sent.values }) };
+}
+
+/** Pi's settings for the connection, which it adds only to ordinary requests. */
+function connectionOf(pi: ExtensionAPI) {
+	const { httpIdleTimeoutMs, retry } = pi.getSettings();
+	const { timeoutMs, maxRetries, maxRetryDelayMs } = retry?.provider ?? {};
+	const idle = httpIdleTimeoutMs === undefined ? DEFAULT_IDLE_TIMEOUT_MS : Number(httpIdleTimeoutMs) || NO_TIMEOUT_MS;
+	return {
+		timeoutMs: timeoutMs ?? idle,
+		...(maxRetries === undefined ? {} : { maxRetries }),
+		...(maxRetryDelayMs === undefined ? {} : { maxRetryDelayMs }),
 	};
 }
 

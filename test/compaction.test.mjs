@@ -98,6 +98,35 @@ test("a cut inside a turn needs one request and keeps the turn's request", async
 	assert.match(entry.summary, /1\. Run the six steps of the migration\./);
 });
 
+test("the headers of other extensions go with the summary, but never to another server", async (t) => {
+	for (const place of ["before", "after"]) {
+		const { mock, start } = await setup(t, { [place]: [support("headers.ts")], reply: replies([]) });
+		const pi = start();
+		await pi.prompt("Go.");
+		await pi.prompt("Go on.");
+		await pi.send({ type: "compact" });
+		assert.deepEqual(mock.authorization, Array(3).fill("Bearer gateway-login"), place);
+		const text = JSON.stringify([sessionEntries(await pi.sessionFile()), pi.events, pi.stderr]);
+		assert.ok(!text.includes("gateway-login"), "the login is written nowhere");
+		await pi.prompt("And on.");
+		await pi.send({ type: "set_model", provider: "test", modelId: "other" });
+		await pi.send({ type: "compact" });
+		assert.equal(mock.requests.at(-1).body.model, "other");
+		assert.equal(mock.authorization.at(-1), "Bearer none", "another model's server does not get it");
+	}
+});
+
+test("pi's timeout applies to the summary", async (t) => {
+	const settings = { compaction: { keepRecentTokens: 1 }, retry: { enabled: false, provider: { timeoutMs: 400, maxRetries: 0 } } };
+	const { mock, start } = await setup(t, { settings, reply: replies([], () => ({ text: summaryText(), wait: new Promise((resolve) => setTimeout(resolve, 3_000)) })) });
+	const pi = start();
+	await pi.prompt("Go.");
+	const started = Date.now();
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+	assert.equal(summaries(mock).length, 4);
+	assert.ok(Date.now() - started < 2_900, String(Date.now() - started));
+});
+
 test("with another API the limit stays above the budget for thinking", async (t) => {
 	const { mock, start } = await setup(t, { reply: replies([]) });
 	const pi = start({ thinking: "high" });
