@@ -44,7 +44,8 @@ writes the messages exactly as in an ordinary request.
 - **The cached conversation is left alone.** With chat completions the request carries `"ninfer": {"cache_write": false}`. A
   NInfer server then answers on a copy. Without it the summary turn would move the cached state behind the instruction, and after an
   aborted or failed compaction the next message would find nothing of the conversation in the cache. Other servers usually ignore
-  the field. If the first try fails for any reason, all further ones go without it; a user's abort is never followed by another request.
+  the field. One that rejects it is asked once more without it. After a 429, which can mean that there is no room for the copy, only the
+  last try goes without it; after a lost connection or a 5xx it stays. A user's abort is never followed by another request.
 - **After a restart** the request is the same, because pi keeps the system prompt, the tools and all messages in the
   session file. A test compares the requests before and after a restart.
 - **Other extensions** may change a request after pi has built it. The session does not show that. The extension

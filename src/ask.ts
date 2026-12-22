@@ -47,6 +47,7 @@ const MAX_CORRECTIONS = 2;
  * message finds nothing of the conversation. Other servers ignore the field or reject it.
  */
 const APART = { ninfer: { cache_write: false } };
+const TOO_BUSY = /\b429\b/;
 /** Waits before a request that failed for a passing reason is sent again. */
 const RETRY_DELAYS_MS = (process.env["PI_COMPACTION_TEST_DELAYS_MS"] ?? "2000,10000,30000").split(",").map(Number);
 
@@ -167,12 +168,15 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 				overflows += 1;
 				continue;
 			}
-			// The field may be the reason: a server can reject it, or have no room for a second copy.
-			const withField = apart;
-			apart = false;
 			const delay = RETRY_DELAYS_MS[failures];
-			if (ask.once || delay === undefined || !isRetryableAssistantError(reply)) {
-				if (withField) continue;
+			const passing = isRetryableAssistantError(reply);
+			// The field may be the reason: a server can reject it, or be too busy for a second copy. The
+			// last try after a 429 goes without it; after a lost connection or a 5xx it stays.
+			const last = ask.once || failures === RETRY_DELAYS_MS.length - 1;
+			const withoutField = apart && (!passing || (last && TOO_BUSY.test(reply.errorMessage ?? "")));
+			if (withoutField) apart = false;
+			if (ask.once || delay === undefined || !passing) {
+				if (withoutField) continue;
 				return { failed: brief(reply) };
 			}
 			failures += 1;

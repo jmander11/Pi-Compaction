@@ -381,6 +381,22 @@ test("the cached conversation is left alone, and a server that refuses the field
 	assert.equal(summaries(mock).length, 5, "a lasting refusal is repeated once");
 });
 
+test("the cached conversation is left alone after passing failures too", async (t) => {
+	for (const [status, fields] of [[503, [1, 1, 1, 1]], [429, [1, 1, 1, 0]]]) {
+		const { mock, start } = await setup(t, { reply: replies([], () => ({ status, error: "busy" })) });
+		const pi = start();
+		await pi.prompt("Go.");
+		await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+		assert.deepEqual(summaries(mock).map((r) => Number("ninfer" in r.body)), fields, String(status));
+	}
+	const list = [{ text: "## Obj", drop: true }, { text: summaryText() }];
+	const { mock, start } = await setup(t, { reply: replies([], () => list.shift()) });
+	const pi = start();
+	await pi.prompt("Go.");
+	await pi.send({ type: "compact" });
+	assert.deepEqual(summaries(mock).map((r) => "ninfer" in r.body), [true, true]);
+});
+
 test("passing failures are tried again", async (t) => {
 	const list = [{ status: 503 }, { text: "## Objective\n- cut", drop: true }, { text: summaryText() }];
 	const { mock, start } = await setup(t, { reply: replies([], () => list.shift()) });
