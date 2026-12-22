@@ -217,6 +217,69 @@ test("a reply cut off at its limit is asked for once more with a larger one", as
 	assert.match(compactions(await pi.sessionFile())[0].summary, /The whole summary/);
 });
 
+test("reasoning that uses up the limit gets a larger one, also in a full context", async (t) => {
+	const thought = { reasoning: "Let me think. ".repeat(50), finish: "length" };
+	const list = [thought, { text: summaryText("Written after thinking") }];
+	// The model's own limit is no more than the first one, as with pi's default.
+	const { mock, start } = await setup(t, { window: 60_000, keep: 20_000, reply: replies([], () => list.shift()) });
+	const pi = start({ thinking: "high" });
+	for (let i = 0; i < 6; i++) await pi.prompt(`Message ${i}: ${"word ".repeat(5_600)}`);
+	assert.equal(summaries(mock).length, 0);
+	await pi.send({ type: "compact" });
+	const [first, second] = summaries(mock);
+	assert.ok(second.body.max_tokens >= 1.25 * first.body.max_tokens, `${first.body.max_tokens}, ${second.body.max_tokens}`);
+	assert.ok(second.total + second.body.max_tokens <= 60_000);
+	assert.equal(second.body.reasoning_effort, first.body.reasoning_effort);
+	const shared = second.body.messages.slice(0, -1);
+	assert.deepEqual(shared, ordinary(mock).at(-1).body.messages.slice(0, shared.length));
+	assert.match(compactions(await pi.sessionFile())[0].summary, /Written after thinking/);
+});
+
+test("a second cut-off reply cancels the compaction", async (t) => {
+	const { mock, start } = await setup(t, { reply: replies([], () => ({ text: summaryText(), finish: "length" })) });
+	const pi = start();
+	await pi.prompt("Go.");
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+	assert.deepEqual(summaries(mock).map((r) => r.body.max_tokens), [16_384, 32_768]);
+	assert.match(notes(pi).at(-1), /cut off at 16384 and again at 32768 tokens/);
+	neverStock(mock);
+});
+
+test("an error after the summary is written cancels the compaction", async (t) => {
+	const { mock, start } = await setup(t, { before: [support("broken.ts")], reply: replies([]) });
+	const pi = start();
+	await pi.prompt("Go.");
+	const file = await pi.sessionFile();
+	const before = sessionEntries(file);
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+	assert.equal(summaries(mock).length, 1);
+	assert.match(notes(pi).at(-1), /Compaction failed: unreadable entry\. The conversation is unchanged/);
+	assert.deepEqual(sessionEntries(file), before);
+	neverStock(mock);
+});
+
+test("a goal in the second message and one in the middle survive five compactions over the budget", async (t) => {
+	const { mock, start } = await setup(t, { window: 60_000, reply: replies([]) });
+	const pi = start();
+	const early = "By the way:\nthe real goal of this chat is to retire the old billing server before 9 May.";
+	const middle = "One more thing.\nWhatever happens, the export format must stay version 7.";
+	const paste = (n) => `Look at log ${n}.\n${`line ${n} `.repeat(2_000)}\nWhat went wrong in ${n}?`;
+	const chat = ["Hello, have a look around.", early, paste(1), paste(2), "continue", middle, paste(3), "continue", paste(4), "continue"];
+	for (let round = 0; round < 5; round++) {
+		await pi.prompt(chat[2 * round]);
+		await pi.prompt(chat[2 * round + 1]);
+		await pi.send({ type: "compact" });
+	}
+	const all = compactions(await pi.sessionFile());
+	assert.equal(all.length, 5);
+	const { summary } = all[4];
+	const list = summary.slice(summary.indexOf(REQUESTS));
+	assert.ok(list.includes(`2. ${early}\n`) && list.includes(`6. ${middle}\n`));
+	for (const n of [1, 2, 3, 4]) assert.ok(list.includes(`Look at log ${n}.`) && list.includes(`What went wrong in ${n}?`));
+	assert.ok(list.length < 60_000 * 0.35 + 1_500 && list.length > 60_000 * 0.3, String(list.length));
+	assert.ok(textOf(summaries(mock).at(-1).body.messages[1]).includes(early));
+});
+
 test("passing failures are tried again", async (t) => {
 	const list = [{ status: 503 }, { text: "## Objective\n- cut", drop: true }, { text: summaryText() }];
 	const { mock, start } = await setup(t, { reply: replies([], () => list.shift()) });
@@ -291,8 +354,11 @@ test("a full context is cut back only inside the messages that stay", async (t) 
 	const { mock, start } = await setup(t, { keep: 12_000, reply: replies([]) });
 	const pi = start();
 	for (let i = 0; i < 6; i++) await pi.prompt(`Message ${i}: ${"word ".repeat(2_000)}`);
-	mock.window = summaries(mock).length + ordinary(mock).at(-1).total;
+	mock.window = ordinary(mock).at(-1).total;
+	// A gateway may pass on the server's text without the code that pi knows.
+	mock.tooLong = (total) => `prepared prompt has ${total} tokens, exceeding Engine max_context ${mock.window}`;
 	await pi.send({ type: "compact" });
+	assert.ok(summaries(mock).length > 1, "the server refused the first try");
 	const accepted = summaries(mock).at(-1).body.messages;
 	const last = ordinary(mock).at(-1).body.messages;
 	const shared = accepted.slice(0, -1);

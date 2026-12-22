@@ -24,7 +24,8 @@ export async function startMock(reply) {
 			response.end(JSON.stringify({ error: { message, type: "error" } }));
 		};
 		if (total > mock.window) {
-			return error(400, `This model's maximum context length is ${mock.window} tokens, but you requested ${total} tokens.`);
+			const text = `This model's maximum context length is ${mock.window} tokens, but you requested ${total} tokens.`;
+			return error(400, mock.tooLong?.(total) ?? text);
 		}
 		const answer = await mock.reply(record, requests.length - 1);
 		if (answer.status) return error(answer.status, answer.error ?? "server error");

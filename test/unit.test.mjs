@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { collectFacts, commandKey, DETAILS_KEY, parseFacts } from "../src/facts.ts";
+import { boundRequests, collectFacts, commandKey, DETAILS_KEY, ORIGIN_ENTRY, parseFacts, textHash } from "../src/facts.ts";
 import { renderRequests, renderSummary } from "../src/render.ts";
 import { markUnverified, parseSummary, renderPrompt } from "../src/summary.ts";
 import { apply, diff, isEmpty } from "../src/wire.ts";
@@ -77,15 +77,39 @@ test("requests before a compaction by pi itself are read from the session", () =
 	assert.equal(parseFacts({ v: 2 }), undefined);
 });
 
-test("over the budget the first and the newest request stay whole", () => {
-	const requests = ["first\nwhole", ...Array.from({ length: 50 }, (_, i) => `middle ${i}\n${"x".repeat(100)}`), "newest\nwhole"];
-	const shortened = renderRequests(requests, 0, 2_000);
-	assert.ok(shortened.includes("1. first\nwhole") && shortened.includes("52. newest\nwhole"));
-	assert.ok(shortened.includes("51. middle 49 …"));
+test("over the budget only the longest requests are shortened, and no more than needed", () => {
+	const goal = "Also:\nthe goal is to ship version 2.";
+	const requests = ["first\nwhole", goal, `log\n${"x".repeat(9_000)}\nwhy?`, ...Array(20).fill(`more\n${"y".repeat(50)}`), "newest\nwhole"];
+	const size = requests.join("").length;
+	assert.doesNotMatch(renderRequests(requests, 0, size), /without their middle|left out/);
+	const over = renderRequests(requests, 0, size - 1);
+	assert.ok(over.length > size - 100, "nearly all of the budget is used");
+	for (const [i, text] of requests.entries()) if (i !== 2) assert.ok(over.includes(`${i + 1}. ${text}`));
+	assert.match(over, /3\. log\nx+\n\[… \d+ characters left out …\]\nx+\nwhy\?/);
+	assert.match(over, /History: /);
 	const cut = renderRequests(requests, 3, 300);
 	assert.match(cut, /1\. first\nwhole\n\(… \d+ requests left out …\)\n/);
-	assert.ok(cut.includes("55. newest\nwhole") && cut.length < 600);
-	assert.ok(renderRequests(["a".repeat(5_000), "b".repeat(5_000)], 0, 1_000).length < 1_300);
+	assert.ok(cut.includes("27. newest\nwhole") && cut.length < 700);
+});
+
+test("two very long requests at the ends leave room for those between", () => {
+	const goal = "The goal is to ship version 2.";
+	const bounded = boundRequests(["a".repeat(5_000), goal, "b".repeat(5_000)], 0, 1_000);
+	assert.equal(bounded.requests[1], goal);
+	assert.equal(bounded.requestsOmitted, 0);
+	assert.ok(bounded.requests.join("").length <= 1_000);
+	assert.ok(boundRequests(["a".repeat(5_000)], 0, 1_000).requests[0].length <= 1_000);
+});
+
+test("skill files and images do not hide who asked for what", () => {
+	const skill = user('<skill name="tidy" location="/s/tidy.md">\nReferences are relative to /s.\n\nLong text\n</skill>\n\nthe parser');
+	const image = { type: "image", data: "AA==", mimeType: "image/png" };
+	const note = entry({ type: "custom", customType: ORIGIN_ENTRY, data: { hash: textHash("See this") } });
+	const sent = user([{ type: "text", text: "See this" }, image]);
+	const own = user([{ type: "text", text: "And this" }, image]);
+	const kept = user("kept");
+	const { requests } = collectFacts([skill, note, sent, own, kept], kept.id, "/w");
+	assert.deepEqual(requests, ["/skill:tidy the parser", "And this\n[image]"]);
 });
 
 test("a difference between built and sent requests can be applied to a longer turn", () => {

@@ -29,6 +29,8 @@ const ROOMS = [
 ];
 /** How much is dropped from the end each time the server says the prompt is too long. */
 const OVERFLOW_STEP_TOKENS = 8_192;
+/** Wordings of "the prompt is too long" that pi does not know, such as a gateway's copy of the server's text without its code. */
+const PROMPT_TOO_LONG = /exceed\w*\b.{0,40}\b(max[_ ]?context|context[_ ](length|window|size))/i;
 /** Times a reply that is no summary is corrected. */
 const MAX_CORRECTIONS = 2;
 /** Waits before a request that failed for a passing reason is sent again. */
@@ -48,9 +50,14 @@ export interface Ask {
 	readonly once: boolean;
 }
 
-export type Answer =
-	| { readonly summary: string; readonly usage: Usage; readonly prompt: PromptUse; readonly requests: number }
-	| { readonly failed: string };
+export interface Summary {
+	readonly summary: string;
+	readonly usage: Usage;
+	readonly prompt: PromptUse;
+	readonly requests: number;
+}
+
+export type Answer = Summary | { readonly failed: string };
 
 /** Prompt tokens of the first answered request, and how many of them were cached. */
 export interface PromptUse {
@@ -63,10 +70,9 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	const window = model.contextWindow > 0 ? model.contextWindow : Number.POSITIVE_INFINITY;
 	const most = model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY;
 	let wanted = Math.min(REPLY_TOKENS, most);
-	/** The room a second try needs after a reply was cut off. */
-	let least = 0;
+	/** The limit at which a reply was cut off; the second try needs more. */
+	let cutAt = 0;
 	let dropped = 0;
-	let widened = false;
 	let corrections = 0;
 	let failures = 0;
 	let requests = 0;
@@ -76,7 +82,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 
 	for (;;) {
 		const own = estimateTokens(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus).length / 3.5);
-		const rooms = least > 0 ? [{ reply: least, margin: 1_024 }] : ROOMS;
+		const rooms = cutAt > 0 ? [2, 1.5, 1.25].map((times) => ({ reply: Math.ceil(cutAt * times), margin: 1_024 })) : ROOMS;
 		let items: Item[] | undefined;
 		let maxTokens = 0;
 		for (const { reply, margin } of rooms) {
@@ -87,7 +93,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			break;
 		}
 		if (!items) {
-			const why = widened ? "the summary was cut off and there is no room for a longer one" : "the context has no room left for a summary";
+			const why = cutAt > 0 ? "the summary was cut off and there is no room for a longer one" : "the context has no room left for a summary";
 			return { failed: why };
 		}
 		const messages = items.map((item) => item.message);
@@ -107,7 +113,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		if (signal.aborted) return { failed: "aborted" };
 		usage = usage ? sum(usage, reply.usage) : reply.usage;
 		if (reply.stopReason === "error" || reply.stopReason === "aborted") {
-			if (isContextOverflow(reply, model.contextWindow)) {
+			if (isContextOverflow(reply, model.contextWindow) || PROMPT_TOO_LONG.test(reply.errorMessage ?? "")) {
 				dropped += OVERFLOW_STEP_TOKENS;
 				continue;
 			}
@@ -124,11 +130,12 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			cached: reply.usage.cacheRead,
 		};
 		if (reply.stopReason === "length") {
-			// A reply cut off at its limit is never used. More room than this one had is needed.
-			wanted = Math.min(maxTokens * 2, most);
-			least = wanted;
-			if (widened || wanted <= maxTokens) return { failed: "the summary was cut off at the reply limit" };
-			widened = true;
+			// A reply cut off at its limit is never used. Reasoning counts towards the limit, so it may
+			// have used all of it. The second limit may exceed the model's `maxTokens` in pi's settings,
+			// which is often only pi's default: at worst the server refuses it.
+			if (cutAt > 0) return { failed: `the summary was cut off at ${cutAt} and again at ${maxTokens} tokens` };
+			cutAt = maxTokens;
+			wanted = maxTokens * 2;
 			ask.progress("the summary was cut off; asking again with a larger limit");
 			continue;
 		}

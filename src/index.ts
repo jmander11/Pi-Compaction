@@ -1,6 +1,6 @@
 import type { Api, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { type Answer, askForSummary } from "./ask.ts";
+import { type Answer, askForSummary, type PromptUse, type Summary } from "./ask.ts";
 import { collectFacts, DETAILS_KEY, ORIGIN_ENTRY, textHash } from "./facts.ts";
 import { renderSummary } from "./render.ts";
 import { evidenceOf, markUnverified } from "./summary.ts";
@@ -51,50 +51,50 @@ export default function piCompaction(pi: ExtensionAPI): void {
 			// Between two turns pi asks every time. A smaller context means it was compacted or changed.
 			if (tokens >= failedAt && tokens < failedAt + GROWTH_AFTER_FAILURE_TOKENS) return { cancel: true };
 		}
-		let answer: Answer;
+		// An error that leaves this handler would make pi write its own summary: every one is a failed compaction.
+		let failure: string;
 		try {
-			answer = await summarize(pi, ctx, wire, event, failedAt !== undefined && reason === "threshold");
+			const answer = await summarize(pi, ctx, wire, event, failedAt !== undefined && reason === "threshold");
+			if (!("failed" in answer)) {
+				const compaction = compactionOf(answer, event, ctx);
+				if (signal.aborted) return { cancel: true };
+				failedAt = undefined;
+				tell(ctx, successText(answer.prompt), "info");
+				return { compaction };
+			}
+			failure = answer.failed;
 		} catch (error) {
-			// Without a result pi would write its own summary.
-			answer = { failed: error instanceof Error ? error.message : String(error) };
+			failure = error instanceof Error ? error.message : String(error);
 		}
 		if (signal.aborted) return { cancel: true };
-		if ("failed" in answer) {
-			failedAt = tokens;
-			tell(ctx, failureText(answer.failed), "error");
-			return { cancel: true };
-		}
-		failedAt = undefined;
-		const facts = collectFacts(event.branchEntries, preparation.firstKeptEntryId, ctx.cwd);
-		const { total, cached } = answer.prompt;
-		tell(
-			ctx,
-			cached > 0
-				? `Compaction: ${cached.toLocaleString("en")} of ${total.toLocaleString("en")} prompt tokens came from the cache.`
-				: `Compaction: ${total.toLocaleString("en")} prompt tokens; the server reported none of them as cached.`,
-			"info",
-		);
-		return {
-			compaction: {
-				summary: renderSummary(answer.summary, facts, ctx.model?.contextWindow),
-				firstKeptEntryId: preparation.firstKeptEntryId,
-				tokensBefore: tokens,
-				usage: answer.usage,
-				details: {
-					readFiles: [...facts.filesRead],
-					modifiedFiles: [...facts.filesModified],
-					[DETAILS_KEY]: { facts, prompt: answer.prompt, requests: answer.requests },
-				},
-			},
-		};
+		failedAt = tokens;
+		tell(ctx, failureText(failure), "error");
+		return { cancel: true };
 	});
 }
 
 interface CompactEvent {
-	readonly preparation: { readonly firstKeptEntryId: string };
+	readonly preparation: { readonly firstKeptEntryId: string; readonly tokensBefore: number };
 	readonly branchEntries: readonly SessionEntry[];
 	readonly customInstructions?: string | undefined;
 	readonly signal: AbortSignal;
+}
+
+/** The compaction pi saves: the model's summary, followed by the tracked facts. */
+function compactionOf(answer: Summary, event: CompactEvent, ctx: ExtensionContext) {
+	const { firstKeptEntryId, tokensBefore } = event.preparation;
+	const facts = collectFacts(event.branchEntries, firstKeptEntryId, ctx.cwd);
+	return {
+		summary: renderSummary(answer.summary, facts, ctx.model?.contextWindow),
+		firstKeptEntryId,
+		tokensBefore,
+		usage: answer.usage,
+		details: {
+			readFiles: [...facts.filesRead],
+			modifiedFiles: [...facts.filesModified],
+			[DETAILS_KEY]: { facts, prompt: answer.prompt, requests: answer.requests },
+		},
+	};
 }
 
 async function summarize(
@@ -162,6 +162,13 @@ function blocksImages(pi: ExtensionAPI): boolean {
 	return pi.getSettings().images?.blockImages ?? false;
 }
 
+function successText({ total, cached }: PromptUse): string {
+	const all = total.toLocaleString("en");
+	return cached > 0
+		? `Compaction: ${cached.toLocaleString("en")} of ${all} prompt tokens came from the cache.`
+		: `Compaction: ${all} prompt tokens; the server reported none of them as cached.`;
+}
+
 function failureText(why: string): string {
 	return (
 		`Compaction failed: ${why}. The conversation is unchanged. Run /compact to try again. ` +
@@ -169,7 +176,12 @@ function failureText(why: string): string {
 	);
 }
 
+/** Shows a message. Never throws: a message that cannot be shown must not change what happens. */
 function tell(ctx: ExtensionContext, text: string, kind: "info" | "error"): void {
-	if (ctx.hasUI) ctx.ui.notify(text, kind);
-	else if (kind === "error") process.stderr.write(`${text}\n`);
+	try {
+		if (ctx.hasUI) ctx.ui.notify(text, kind);
+		else if (kind === "error") process.stderr.write(`${text}\n`);
+	} catch {
+		// Nowhere left to show it.
+	}
 }

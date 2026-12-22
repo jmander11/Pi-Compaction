@@ -1,7 +1,7 @@
 // Adapted from exocortex (GPL-3.0-or-later), packages/mod-compaction/src/render.ts.
 // See THIRD_PARTY_NOTICES.md.
 
-import { boundRequests, type CommandRecord, type Facts, headAndTail, oneLine } from "./facts.ts";
+import { boundRequests, type CommandRecord, type Facts } from "./facts.ts";
 
 /** The first section written from tracked facts: everything before it in a summary is the model's. */
 export const FACTS_HEADING = "## User requests (verbatim, oldest first)";
@@ -11,7 +11,8 @@ const FAILED_HEADING = "## Test and build commands whose last run failed";
 const PASSED_HEADING = "## Test and build commands that last succeeded (no need to re-run unless something changed)";
 const UNKNOWN_HEADING = "## Test and build commands whose result was not visible";
 
-const SHORTENED_NOTE = "(The first and the newest request are whole; those between are cut to their first line.)";
+const HISTORY_NOTE = "(History: the work state above says what is finished. Goals and rules still hold unless a later request changed them.)";
+const SHORTENED_NOTE = "(The longest requests are shown without their middle.)";
 /** Characters of requests in one summary, and at most about a tenth of the context window. */
 const MAX_REQUESTS_CHARS = 40_000;
 const REQUEST_CHARS_PER_WINDOW_TOKEN = 0.35;
@@ -45,24 +46,13 @@ export function renderSummary(narrative: string, facts: Facts, contextWindow = 0
 	return sections.join("\n\n");
 }
 
-/**
- * The requests within the budget. Over it, the first and the newest stay whole and those between
- * are cut to their first line; over it still, the oldest of those are left out and counted. Each
- * keeps its number in the session.
- */
+/** The numbered requests within the budget (see {@link boundRequests}). Each keeps its number in the session. */
 export function renderRequests(all: readonly string[], omittedBefore: number, budget: number): string {
 	if (all.length === 0) return "(none recorded)";
-	const size = all.reduce((sum, r) => sum + r.length, 0);
-	if (omittedBefore === 0 && size <= budget) return all.map((r, i) => `${i + 1}. ${r}`).join("\n");
-	const last = all.length - 1;
-	// Two requests that together exceed the budget by themselves keep their beginnings and ends.
-	const ends = (all[0] ?? "").length + (last > 0 ? (all[last] ?? "").length : 0);
-	const end = (text: string) => (ends > budget ? headAndTail(text, Math.floor(budget / 2)) : text);
-	const short = all.map((r, i) => (i === 0 || i === last ? end(r) : oneLine(r)));
-	const { requests, requestsOmitted } = boundRequests(short, omittedBefore, budget);
+	const { requests, requestsOmitted, shortened } = boundRequests(all, omittedBefore, budget);
 	const lines = requests.map((r, i) => `${i === 0 ? 1 : i + 1 + requestsOmitted}. ${r}`);
 	if (requestsOmitted > 0) lines.splice(1, 0, `(… ${requestsOmitted} requests left out …)`);
-	return [ends > budget ? "(Shortened to fit.)" : SHORTENED_NOTE, ...lines].join("\n");
+	return [HISTORY_NOTE, ...(shortened ? [SHORTENED_NOTE] : []), ...lines].join("\n");
 }
 
 function list(paths: readonly string[], max: number): string {

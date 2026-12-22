@@ -46,7 +46,8 @@ writes the messages exactly as in an ordinary request.
   compares each last request with the one built from the session and repeats the difference. At the end of a run, a
   difference is kept in the session as a custom entry, which the model never sees, so it survives a restart too. Limits: an
   extension that changes requests must be loaded before this one, and the difference is lost if pi is killed during a
-  run. Either costs a cache miss, never content. This works for `openai-completions`; other APIs use pi's request as
+  run. Either costs a cache miss. An extension that hides text only in requests, such as a secret, is then bypassed for this one
+  request, as it always is by pi's own summary. This works for `openai-completions`; other APIs use pi's request as
   it is.
 - **Tool results and messages that were never sent** stay in the conversation after the compaction. In the summary turn,
   long ones are cut to their beginning and end (16,000 characters in total). They are not cached, and they may be what
@@ -63,7 +64,7 @@ After the model's text, the summary has these sections, written by code:
 
 | Section | Content |
 |---|---|
-| User requests | Every request so far, word for word, oldest first. Over the budget (40,000 characters, and about a tenth of the window), the first and the newest stay whole and those between are cut to their first line; then the oldest of those are left out and counted |
+| User requests | Every request so far, word for word, oldest first. Over the budget (40,000 characters, and about a tenth of the window), the longest between the first and the newest lose their middle, only as much as needed. The first and the newest stay whole unless the others would get less than a quarter of the budget. If even 160 characters each do not fit, the oldest between them are left out and counted. A line above the list says that it is history |
 | Files modified, files read | From `edit`, `write` and `read` calls. Files changed only by shell commands are not listed |
 | Test and build commands | The last run of each: passed, failed with its first error line, or not visible. A failure hidden by a pipe is recognized, and a result older than the last edit says so |
 
@@ -73,7 +74,8 @@ After the model's text, the summary has these sections, written by code:
 - A request in the messages that stay is not repeated. It is added when it is summarized away.
 - Text sent by an extension is not a user request. The session does not record the sender, so a custom entry with a hash of
   the text is written beside such a message. If another extension rewrites the text on its way, it is listed as the user's.
-- One request over 40,000 characters keeps its beginning and its end.
+- One request over 40,000 characters keeps its beginning and its end. A `/skill:` request is listed as typed, without the text of the skill;
+  a prompt template is listed as expanded, because the session does not record what was typed.
 
 ## 4. The instruction
 
@@ -98,10 +100,10 @@ objectives, constraints, directives and decisions are carried forward even when 
 | All five sections, and an objective that says something | Used |
 | A tool call | Never run. The model gets a result saying so and is asked again, twice at most. This extends the cached turn |
 | Sections missing | Told what is missing and asked again, within the same two tries |
-| Cut off at its limit (16,384 tokens, reasoning included) | Never used. Asked once more with twice the limit |
+| Cut off at its limit (16,384 tokens, reasoning included) | Never used. Asked once more with twice the limit, or at least a quarter more when the window is nearly full. This may exceed the `maxTokens` in pi's settings |
 | A passing failure: connection lost, 429, 5xx | Sent again after 2, 10 and 30 seconds |
 | The server says the prompt is too long | Messages are dropped from the end, see below |
-| Anything else | The compaction is cancelled |
+| Anything else, also an error in the extension itself | The compaction is cancelled |
 
 File and code names that appear neither in the conversation nor in the working directory are marked `[unverified: name]`,
 with a note on what that means.
@@ -121,6 +123,9 @@ A failed compaction returns "cancel" to pi. Nothing is written, and the user rea
   run with an error. The session file is complete.
 - **What the user can do:** `/compact` when the server is back; switch to a model with a larger window; or start pi without the
   extension, which brings back pi's own summary.
+
+If a gateway changes the server's "prompt too long" message so that pi does not know it, pi does not ask for that compaction and stops with the
+error; `/compact` still works. This matters only if `contextWindow` in pi is larger than the server's limit.
 
 We chose stopping over any automatic way out, such as dropping messages or a weaker summary, because it is the only one
 that loses nothing. The same applies in the rare case that a single kept message leaves no room for a summary.
