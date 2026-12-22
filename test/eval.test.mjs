@@ -92,12 +92,16 @@ test("the runner takes a session from recording to the report", async (t) => {
 	const models = join(dir, "models.json");
 	const model = { id: "m", name: "m", reasoning: true, input: ["text"], contextWindow: 400_000, maxTokens: 16_384 };
 	writeFileSync(models, JSON.stringify({ providers: { p: { baseUrl: mock.url, api: "openai-completions", apiKey: "none", models: [model] } } }));
-	const run = (command) =>
+	const run = (command, file = models) =>
 		new Promise((resolve, reject) => {
 			const args = [fileURLToPath(new URL("../eval/run.mjs", import.meta.url)), command, "--set", "tuning"];
-			args.push("--out", join(dir, "out"), "--models", models, "--model", "p/m", "--only", recipe.id, "--allow-host");
+			args.push("--out", join(dir, "out"), "--models", file, "--model", "p/m", "--only", recipe.id, "--allow-host");
 			execFile(process.execPath, args, (error, out, err) => (error ? reject(new Error(out + err)) : resolve(out)));
 		});
+	const provider = { baseUrl: mock.url, api: "openai-completions", apiKey: "other-key", models: [model] };
+	const mixed = join(dir, "mixed.json");
+	writeFileSync(mixed, JSON.stringify({ providers: { ...JSON.parse(readFileSync(models, "utf8")).providers, hosted: provider } }));
+	await assert.rejects(run("record", mixed), /also holds hosted/);
 	assert.match(await run("record"), /recorded/);
 	assert.match(await run("compact"), /stock compacted, extension compacted/);
 	assert.match(await run("score"), /stock scored, extension scored, voted/);

@@ -32,8 +32,9 @@ directories (`PI_COMPACTION_TEST_DIR`).
 
 ## Comparing with stock pi
 
-The model runs shell commands during the comparison, so run it in a container. `models.json` is a pi models file with the server to use; copies of it, with its
-keys, are written to the output directory.
+The model runs shell commands during the comparison, so run it in a container, without mounting `~/.pi` or other projects. Write a pi models file
+that holds only the test server; the runner refuses one with other servers, because the model's shell can read it. A second server is allowed for
+`--judge`.
 
 ```
 run() { node eval/run.mjs "$1" --set tuning --out out --models models.json --model provider/id --parallel 3; }

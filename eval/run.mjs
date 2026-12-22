@@ -18,7 +18,7 @@ const VOTES = 3;
 /** Stands for the working directory in stored sessions, so that a copy never names another one's files. */
 const WORK = "/EVAL-WORK";
 const USAGE = `Usage: node eval/run.mjs <record|compact|score|report> --set tuning|final|spare --out DIR
-  --models FILE     a pi models.json with the servers to use
+  --models FILE     a pi models file that holds only the test server (and the judge's)
   --model P/ID      the model under test
   --judge P/ID      the model that votes (default: the model under test)
   --parallel N      sessions at once (default 1)
@@ -38,6 +38,21 @@ const { values: options, positionals } = parseArgs({
 		"allow-host": { type: "boolean", default: false },
 	},
 });
+
+const providerOf = (model) => model.split("/")[0];
+/**
+ * The models file of one pi process: only the server it uses. The model's shell can read this file
+ * and `--models` itself, so a file with other servers, and so perhaps other keys, is refused.
+ */
+function modelsFor(model) {
+	const { providers } = readJson(options.models);
+	const used = new Set([options.model, options.judge ?? options.model].map(providerOf));
+	const others = Object.keys(providers).filter((name) => !used.has(name));
+	if (others.length > 0) throw new Error(`${options.models} also holds ${others.join(", ")}: use a file with only the test server`);
+	const provider = providers[providerOf(model)];
+	if (!provider) throw new Error(`${options.models} does not hold ${providerOf(model)}`);
+	return { providers: { [providerOf(model)]: provider } };
+}
 
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 /** Results are complete or absent, so an interrupted run can simply be started again. */
@@ -77,7 +92,7 @@ class Run {
 		const pi = new Pi({
 			root,
 			cwd,
-			models: readJson(options.models),
+			models: modelsFor(more.model ?? options.model),
 			settings: { compaction: { enabled: false } },
 			model: options.model,
 			thinking: this.recipe.thinking,
@@ -331,6 +346,7 @@ function report(runs) {
 		`| Follow-up task | ${both("task", percent)} | ${spread(gains.task, percent, 0.975)} |`,
 		`| False statements per session | ${both("wrong", plain)} | ${spread(gains.wrong, plain)} |`,
 		`| Votes for Pi-Compaction | | ${gains.preference.length > 0 ? spread(gains.preference, percent) : "none"} | |`,
+		`| Failed compactions, counted as nothing kept | ${ARMS.map((arm) => rows.filter((row) => row[arm].failed).length).join(" | ")} | |`,
 		`| Summary characters | ${both("chars", (v) => v.toFixed(0))} | |`,
 		`| Uncached prompt tokens | ${both("newTokens", (v) => v.toFixed(0))} | |`,
 		`| Seconds, with starting pi | ${both("seconds", (v) => v.toFixed(1))} | |`,
@@ -357,6 +373,7 @@ async function main() {
 	if (needsModel && !contained && !options["allow-host"]) {
 		throw new Error("the model runs shell commands: use a container, or pass --allow-host");
 	}
+	if (needsModel) for (const model of [options.model, options.judge ?? options.model]) modelsFor(model);
 	const runs = recipes(options.set)
 		.filter((recipe) => recipe.id.includes(options.only))
 		.map((recipe) => new Run(recipe));
