@@ -42,4 +42,4 @@ Rules:
 - Keep every section, even when empty.
 - Use terse bullets, not prose paragraphs.
 - Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers when known.
-- Do not mention the summary process or that context was compacted.{{focus}}
+- This message is no part of the work. Do not mention it, the context manager or that the context was cut down, and do not write that the work was stopped by it: the agent goes on right after your summary.{{focus}}
