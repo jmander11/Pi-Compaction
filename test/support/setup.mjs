@@ -51,5 +51,5 @@ export async function setup(t, options = {}) {
 		t.after(() => pi.stop());
 		return pi;
 	};
-	return { mock, root, work: join(root, "work"), start };
+	return { mock, root, models, work: join(root, "work"), start };
 }

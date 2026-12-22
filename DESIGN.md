@@ -124,6 +124,11 @@ with a note on what that means.
 request, but only ones that stay in the conversation, so nothing is lost and the rest is still the cached beginning. With pi's
 default this frees up to about 20,000 tokens. A tool call and its results go together.
 
+**Reading it.** `/summary` and `alt+s` open a window with the summaries of the active branch, also those pi wrote. Pi runs commands and
+shortcuts of extensions at once, also during a turn, and its overlays take only the keyboard. The window reads the session and writes
+nothing: no message, no entry, no request. A test compares a turn with the window open and closed: requests, messages and entries are the same.
+Pi's own way, `ctrl+o`, also works during a turn, but it unfolds every tool result as well, and only the terminal scrolls.
+
 ## 6. When it fails, and when the context is full
 
 A failed compaction returns "cancel" to pi. Nothing is written, and the user reads why and what to do. Then:
@@ -173,7 +178,7 @@ written per second and three sessions at once, tuning takes about 3 hours and th
 `npm test` runs real pi processes against a mock server on 127.0.0.1, in temporary directories. Covered: identical prefix after a turn, between
 turns, after a restart, with other extensions that rewrite requests, and after an interrupted reply; parallel tools; a cut inside a turn; three compactions in
 a row; tool calls and wrong replies; cut-off replies; retries; lasting failures; refused and full contexts; user abort; `/tree`; model switch;
-tracked requests; the comparison runner from recording to report; and the check of a real server (`eval/live.mjs`).
+tracked requests; the comparison runner from recording to report; the check of a real server (`eval/live.mjs`); and the summary window in pi's interactive mode.
 
 **Not tested:** a real server's cache, a real model, images, APIs other than `openai-completions`, routed (virtual) models, pi versions other than 1.10.0.
 

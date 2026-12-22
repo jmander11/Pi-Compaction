@@ -25,6 +25,9 @@ pi -e ./Pi-Compaction           # for one run only
 There are no settings. While it is loaded, it handles every compaction, automatic ones and `/compact`. If a summary cannot be
 had, the conversation stays as it is and a message says why. After each compaction, a message shows how much of the prompt came from the cache.
 
+`/summary` or `alt+s` shows the summary in a window, also while the model is working. The running turn does not notice it. Scroll with the
+arrow and page keys, go to older summaries with left and right, and close it with `esc`.
+
 If another extension changes requests before they are sent, load it before this one. Use only one compaction extension.
 
 ## What is not proven, and limits

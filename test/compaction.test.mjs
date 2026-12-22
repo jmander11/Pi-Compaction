@@ -231,7 +231,7 @@ test("missing sections are asked for once, and the form never cancels a compacti
 		["a summary beside a tool call, then tool calls", [call(partial), call(""), call("Let me look.")], partial, /\(tool call; tool call\)/],
 		["text, then a server that fails", [{ text: free("one") }, bad, bad], free("one"), /no headings/],
 		["text, then replies cut off", [{ text: free("one") }, { text: whole, finish: "length" }, { text: whole, finish: "length" }], free("one"), /no headings/],
-		["nothing to ask", [{ text: whole }], whole, /came from the cache\.$/],
+		["nothing to ask", [{ text: whole }], whole, /came from the cache\. Read/],
 	];
 	for (const [name, answers, expected, note] of cases) {
 		list = [...answers];

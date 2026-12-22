@@ -5,6 +5,7 @@ import { collectFacts, DETAILS_KEY, ORIGIN_ENTRY, textHash } from "./facts.ts";
 import { renderSummary } from "./render.ts";
 import { evidenceOf, markUnverified } from "./summary.ts";
 import { conversation, type Item, lastReply, prepareEnd } from "./turn.ts";
+import { COMMAND, registerView, SHORTCUT } from "./view.ts";
 import { apply, dryRun, hasCacheMarks, sharedMessages, type Payload, WIRE_ENTRY, WireTracker } from "./wire.ts";
 
 /** After a failed automatic compaction, the context must grow by this much before the next one is tried. */
@@ -19,6 +20,7 @@ export default function piCompaction(pi: ExtensionAPI): void {
 	const wire = new WireTracker();
 	/** The context's size at the last compaction that failed. */
 	let failedAt: number | undefined;
+	registerView(pi);
 
 	pi.on("session_start", () => {
 		wire.forget();
@@ -167,7 +169,7 @@ function successText({ total, cached }: PromptUse, askedAgain: readonly string[]
 	const again = askedAgain.length > 0 ? ` The model had to be asked again (${askedAgain.join("; ")}).` : "";
 	return (cached > 0
 		? `Compaction: ${cached.toLocaleString("en")} of ${all} prompt tokens came from the cache.`
-		: `Compaction: ${all} prompt tokens; the server reported none of them as cached.`) + again;
+		: `Compaction: ${all} prompt tokens; the server reported none of them as cached.`) + again + ` Read the summary with /${COMMAND} or ${SHORTCUT}.`;
 }
 
 function failureText(why: string): string {
