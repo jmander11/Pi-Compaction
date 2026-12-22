@@ -161,7 +161,7 @@ written per second and three sessions at once, tuning takes about 3 hours and th
 `npm test` runs real pi processes against a mock server on 127.0.0.1, in temporary directories. Covered: identical prefix after a turn, between
 turns, after a restart, with other extensions that rewrite requests, and after an interrupted reply; parallel tools; a cut inside a turn; three compactions in
 a row; tool calls and wrong replies; cut-off replies; retries; lasting failures; refused and full contexts; user abort; `/tree`; model switch;
-tracked requests; and the comparison runner from recording to report.
+tracked requests; the comparison runner from recording to report; and the check of a real server (`eval/live.mjs`).
 
 **Not tested:** a real server's cache, a real model, images, APIs other than `openai-completions`, routed (virtual) models, pi versions other than 1.10.0.
 

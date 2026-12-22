@@ -7,11 +7,18 @@ const CHARS_PER_TOKEN = 4;
 
 export async function startMock(reply) {
 	const requests = [];
-	const mock = { requests, reply, window: Number.POSITIVE_INFINITY };
+	const mock = { requests, reply, window: Number.POSITIVE_INFINITY, authorization: [], most: 0 };
+	let open = 0;
 	const server = createServer(async (request, response) => {
 		let text = "";
 		for await (const part of request) text += part;
 		const body = JSON.parse(text);
+		mock.authorization.push(request.headers.authorization);
+		open += 1;
+		mock.most = Math.max(mock.most, open);
+		response.on("close", () => {
+			open -= 1;
+		});
 		// Pi may drop a request before it has read the answer.
 		response.on("error", () => {});
 		const prompt = JSON.stringify([body.tools ?? null, ...body.messages]).slice(0, -1);
@@ -49,7 +56,7 @@ export async function startMock(reply) {
 				prompt_tokens: total,
 				completion_tokens: written,
 				total_tokens: total + written,
-				prompt_tokens_details: { cached_tokens: cached },
+				prompt_tokens_details: { cached_tokens: record.cached },
 			},
 		});
 		response.end("data: [DONE]\n\n");
