@@ -24,17 +24,26 @@ export const UNVERIFIED_NOTE =
 const SHORTENED =
 	"\n- Some of the newest messages or tool results are marked as copies that lack their middle. They are like that only in this request, to save room: the agent has them whole and goes on from them right after your summary. Count them as received completely; never write that they were cut off, are incomplete or have to be read again, unless a tool itself says so at the end of its output.";
 
-/**
- * Fills in the prompt. `keptStart` names the first message that stays, when the model can see it;
- * `shortened` says that some of the newest messages are shown without their middle.
- */
-export function renderPrompt(keptStart: string | undefined, focus: string | undefined, shortened = false): string {
+/** Without this the summary says that work it cannot see is still to be done. */
+const leftOut = (what: string) =>
+	`\n- The newest messages are not shown to you, for lack of room; the agent still has them. ${what ? `In them the work went on: ${what}. These calls have been carried out and their results are there. ` : ""}Never write that this is still to be done or was interrupted; the next move starts from it.`;
+
+/** What the model has to know about the end of the conversation as this request shows it. */
+export interface End {
+	/** Some of the newest messages are shown without their middle. */
+	readonly shortened?: boolean;
+	/** What the messages say that are not shown (see `describeLeftOut`); undefined when all are. */
+	readonly leftOut?: string | undefined;
+}
+
+/** Fills in the prompt. `keptStart` names the first message that stays, when the model can see it. */
+export function renderPrompt(keptStart: string | undefined, focus: string | undefined, end: End = {}): string {
 	const kept = keptStart
 		? `Its most recent messages stay, starting with ${keptStart}. Use them to get the current state right, but do not retell them; if you are unsure whether something comes before that point, include it.`
 		: "Only messages after the ones you can see stay.";
 	const values: { [name: string]: string } = {
 		kept,
-		shortened: shortened ? SHORTENED : "",
+		end: `${end.shortened ? SHORTENED : ""}${end.leftOut === undefined ? "" : leftOut(end.leftOut)}`,
 		focus: focus ? `\n\nThe user asked this summary to focus on: ${focus}\nThis comes on top of the sections above; it does not replace them.` : "",
 	};
 	return PROMPT.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => values[name] ?? "");

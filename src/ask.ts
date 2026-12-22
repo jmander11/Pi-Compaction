@@ -12,15 +12,21 @@ import {
 } from "@earendil-works/pi-ai";
 import { textOf } from "./facts.ts";
 import { type Parsed, parseSummary, renderFollowUp, renderPrompt, withSections } from "./summary.ts";
-import { describeStart, estimateTokens, fitting, type Item, sizeOf } from "./turn.ts";
+import { describeLeftOut, describeStart, estimateTokens, fitting, type Item, sizeOf, tokensOf } from "./turn.ts";
 import type { Payload, Streamer } from "./wire.ts";
 
 /** Tokens a reply may use at first, thinking included. Cut off, it is asked for once more with twice as many. */
 const REPLY_TOKENS = 16_384;
+/** The least room a reply gets as long as no message is left out: a summary has up to about 3,000 tokens. */
+const LEAST_REPLIES = [8_192, 4_096];
+/** The share of what is only estimated that is left unused, for a wrong estimate. */
+const MARGIN_SHARE = 0.25;
+const LEAST_MARGIN = 512;
 /**
- * The least room a reply gets, and what is left unused beside it for a wrong estimate. The first
- * that the messages which may be dropped can make room for is used: a short summary is better
- * than none in a full context.
+ * The least room and margin when messages are left out, which is the last resort: the request then
+ * ends before the point up to which the server has the conversation, and some servers can continue
+ * only from there and read everything again. The first that the messages which may be left out can
+ * make room for is used: a short summary is better than none in a full context.
  */
 const ROOMS = [
 	{ reply: 8_192, margin: 4_096 },
@@ -46,6 +52,8 @@ export interface Ask {
 	readonly stream: Streamer;
 	readonly model: Model<Api>;
 	readonly items: readonly Item[];
+	/** The same with less of the results that were never sent. */
+	readonly fewer: readonly Item[];
 	readonly options: SimpleStreamOptions;
 	readonly focus: string | undefined;
 	readonly signal: AbortSignal;
@@ -97,27 +105,38 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	const giveUp = (failed: string): Answer => (earlier ? used(earlier.summary) : { failed });
 
 	for (;;) {
-		const own = sizeOf(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus, true).length / 3.5);
-		const rooms = cutAt > 0 ? [2, 1.5, 1.25].map((times) => ({ reply: Math.ceil(cutAt * times), margin: 1_024 })) : ROOMS;
-		let items: Item[] | undefined;
-		let maxTokens = 0;
-		for (const { reply, margin } of rooms) {
-			const room = window - margin - dropped - own;
-			items = fitting(ask.items, room - Math.min(reply, wanted));
+		const least = cutAt > 0 ? [2, 1.5, 1.25].map((times) => Math.ceil(cutAt * times)) : LEAST_REPLIES;
+		const rooms = cutAt > 0 ? least.map((reply) => ({ reply, margin: 1_024 })) : ROOMS;
+		const instruct = (shown: readonly Item[]): Message => {
+			const hidden = ask.items.slice(shown.length);
+			const end = { shortened: shown.some((item) => item.shortened), leftOut: hidden.length > 0 ? describeLeftOut(hidden) : undefined };
+			return userMessage(renderPrompt(describeStart(shown), ask.focus, end));
+		};
+		let fitted: { readonly items: readonly Item[]; readonly maxTokens: number } | undefined;
+		for (const reply of least) {
+			for (const items of [ask.items, ask.fewer]) {
+				const { counted, estimated } = tokensOf(items.map((item) => item.message));
+				const uncounted = estimated + sizeOf([instruct(items), ...extra]);
+				const left = window - dropped - counted - uncounted - Math.ceil(LEAST_MARGIN + uncounted * MARGIN_SHARE);
+				if (left >= Math.min(reply, wanted)) fitted ??= { items, maxTokens: Math.floor(Math.min(wanted, left)) };
+			}
+		}
+		for (const { reply, margin } of fitted ? [] : rooms) {
+			// The instruction is longest when all messages that stay are left out.
+			const longest = instruct(ask.items.filter((item) => !item.kept));
+			const room = window - margin - dropped - sizeOf([longest, ...extra]);
+			const items = fitting(ask.items, room - Math.min(reply, wanted));
 			if (!items) continue;
-			maxTokens = Math.floor(Math.min(wanted, room - estimateTokens(items.map((item) => item.message))));
+			fitted = { items, maxTokens: Math.floor(Math.min(wanted, room - estimateTokens(items.map((item) => item.message)))) };
 			break;
 		}
-		if (!items) {
+		if (!fitted) {
 			const why = cutAt > 0 ? "the summary was cut off and there is no room for a longer one" : "the context has no room left for a summary";
 			return giveUp(why);
 		}
+		const { items, maxTokens } = fitted;
 		const messages = items.map((item) => item.message);
-		const instruction: Message = {
-			role: "user",
-			content: [{ type: "text", text: renderPrompt(describeStart(items), ask.focus, items.some((item) => item.shortened)) }],
-			timestamp: Date.now(),
-		};
+		const instruction = instruct(items);
 		const onPayload = (payload: unknown) => {
 			const turn = withLimit(ask.finish(payload) ?? (payload as Payload), maxTokens);
 			return apart ? { ...turn, ...APART } : turn;

@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { summaryText, textOf } from "./support/mock.mjs";
+import { setup } from "./support/setup.mjs";
+
+const WINDOW = 409_600;
+const REPLY = 4_096;
+/** Pi compacts above WINDOW - 16,384. A long reply can still end beyond that. */
+const SIZES = [385_000, 389_000, 391_000, 391_500, 392_000, 392_500, 393_000, 393_216, 394_000, 396_000, 398_000, 400_000, 401_000, 402_000, 404_000, 406_000, 408_000, 409_600];
+/** Characters of the unanswered results. */
+const RESULTS = [[20], [49_000], [49_000, 49_000, 49_000]];
+
+for (const thinking of ["off", "high"]) {
+	test(`near the end of the window the summary request leaves out as little as possible (thinking ${thinking})`, async (t) => {
+		let next;
+		const { mock, start } = await setup(t, {
+			window: WINDOW,
+			keep: 2_000,
+			maxTokens: 32_768,
+			reply: (request) => (request.summary ? { text: summaryText() } : (next.shift() ?? { text: "ok" })),
+		});
+		const pi = start({ thinking });
+		next = [];
+		let whole = 0;
+		for (const size of SIZES) {
+			for (const results of RESULTS) {
+				const name = `${size} tokens, results of ${results}`;
+				const from = mock.requests.length;
+				const calls = results.map((chars) => ["bash", { command: `head -c ${chars} /dev/zero | tr '\\0' a` }]);
+				next = [{ text: "ok" }, { text: "I look.", reasoning: "Hm.", calls, tokens: size }];
+				await pi.prompt(`Begin. ${"word ".repeat(2_500)}`);
+				await pi.prompt("Go on.");
+				let summary = mock.requests.slice(from).find((r) => r.summary);
+				// Below the threshold pi does not compact by itself in the middle of the turn.
+				if (!summary) continue;
+				const before = mock.requests[mock.requests.indexOf(summary) - 1].body.messages;
+				const sent = summary.body.messages;
+				assert.deepEqual(sent.slice(0, before.length), before, name);
+				const added = sent.slice(before.length);
+				const instruction = textOf(sent.at(-1));
+				const tokens = added.slice(1).reduce((sum, message) => sum + textOf(message).length / 3.5, 0);
+				if (added.length === 1) {
+					// Everything after the last request is left out, no more and no less, and named.
+					assert.ok(size + 1_200 + instruction.length / 3.5 + REPLY > WINDOW - 2_500, `${name}: left out although there was room`);
+					assert.match(instruction, /are not shown to you[^]*bash "/, name);
+				} else {
+					whole += 1;
+					assert.equal(added.length, 2 + results.length, name);
+					assert.ok(size + tokens + summary.body.max_tokens <= WINDOW, `${name}: ${tokens} + ${summary.body.max_tokens}`);
+					assert.doesNotMatch(instruction, /are not shown to you/, name);
+				}
+				assert.ok(summary.body.max_tokens >= REPLY, `${name}: ${summary.body.max_tokens}`);
+				if (size <= 400_000) assert.ok(added.length > 1, `${name}: messages were left out`);
+				if (size <= WINDOW - 16_384) assert.ok(summary.body.max_tokens >= 8_192, name);
+			}
+		}
+		assert.ok(whole >= 25, String(whole));
+	});
+}

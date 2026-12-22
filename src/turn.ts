@@ -16,7 +16,11 @@ export interface Item {
 
 /** Characters shown of all tool results and messages the model has not answered yet. */
 const MAX_UNSENT_CHARS = 16_000;
+/** The same when the context is so full that messages would have to be left out otherwise. */
+export const FEW_UNSENT_CHARS = 4_000;
 const MIN_UNSENT_CHARS = 400;
+const MAX_NAMED = 8;
+const MAX_NAMED_CHARS = 100;
 /** As in pi's own estimate for messages the server has not counted yet. */
 const CHARS_PER_TOKEN = 3.5;
 const IMAGE_CHARS = 4_800;
@@ -67,12 +71,12 @@ function isFinished(message: AssistantMessage): boolean {
  * - After a reply the user interrupted, which pi does not send, a short reply takes its place:
  *   the instruction would otherwise join the user's message, which is already cached.
  */
-export function prepareEnd(items: readonly Item[], model: Model<Api>): Item[] {
+export function prepareEnd(items: readonly Item[], model: Model<Api>, unsentChars = MAX_UNSENT_CHARS): Item[] {
 	const sent = items.findLastIndex(
 		({ message }) => message.role === "assistant" && (isFinished(message) || message.stopReason === "aborted"),
 	);
 	const unsent = items.slice(sent + 1).filter(({ message, kept }) => kept && isInput(message));
-	const share = Math.max(MIN_UNSENT_CHARS, Math.floor(MAX_UNSENT_CHARS / Math.max(1, unsent.length)));
+	const share = Math.max(MIN_UNSENT_CHARS, Math.floor(unsentChars / Math.max(1, unsent.length)));
 	const out = items.map((item, i) => (i > sent && item.kept && isInput(item.message) ? shortened(item, share) : item));
 	const last = items.at(-1);
 	if (last?.message.role === "assistant" && last.message.stopReason === "aborted") {
@@ -117,6 +121,11 @@ function replyNote(model: Model<Api>, text: string): AssistantMessage {
 
 /** The tokens of a conversation: what the server last reported, and an estimate of what came after. */
 export function estimateTokens(messages: readonly Message[]): number {
+	const { counted, estimated } = tokensOf(messages);
+	return counted + estimated;
+}
+
+export function tokensOf(messages: readonly Message[]): { readonly counted: number; readonly estimated: number } {
 	let newest = Number.NEGATIVE_INFINITY;
 	let counted = 0;
 	let from = 0;
@@ -128,7 +137,7 @@ export function estimateTokens(messages: readonly Message[]): number {
 		}
 		newest = Math.max(newest, message.timestamp);
 	}
-	return counted + sizeOf(messages.slice(from));
+	return { counted, estimated: sizeOf(messages.slice(from)) };
 }
 
 /** An estimate from the text alone. A reply's reported usage includes the whole conversation before it. */
@@ -174,4 +183,16 @@ export function describeStart(items: readonly Item[]): string | undefined {
 	return call?.type === "toolCall"
 		? `the assistant message that calls ${call.name} with ${start(JSON.stringify(call.arguments))}`
 		: undefined;
+}
+
+/** The tool calls and user messages among messages that the model cannot see, in a few words each. */
+export function describeLeftOut(items: readonly Item[]): string {
+	const short = (text: string) => JSON.stringify(text.trim().replace(/\s+/g, " ").slice(0, MAX_NAMED_CHARS));
+	const names = items.flatMap(({ message }) => {
+		if (message.role === "user") return [`the user wrote ${short(textOf(message.content))}`];
+		if (message.role !== "assistant") return [];
+		return message.content.flatMap((part) => (part.type === "toolCall" ? [`${part.name} ${short(JSON.stringify(part.arguments))}`] : []));
+	});
+	const shown = names.slice(0, MAX_NAMED);
+	return shown.join("; ") + (names.length > shown.length ? `; and ${names.length - shown.length} more` : "");
 }

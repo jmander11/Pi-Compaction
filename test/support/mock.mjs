@@ -21,10 +21,10 @@ export async function startMock(reply) {
 		});
 		// Pi may drop a request before it has read the answer.
 		response.on("error", () => {});
-		const prompt = JSON.stringify([body.tools ?? null, ...body.messages]).slice(0, -1);
-		const total = Math.ceil(prompt.length / CHARS_PER_TOKEN);
-		const cached = Math.floor(Math.max(0, ...requests.map((r) => common(r.prompt, prompt))) / CHARS_PER_TOKEN);
-		const record = { body, prompt, total, cached, summary: isSummary(body) };
+		const whole = JSON.stringify([body.tools ?? null, ...body.messages]).slice(0, -1);
+		const total = Math.ceil(whole.length / CHARS_PER_TOKEN);
+		const cached = Math.floor(Math.max(0, ...requests.map((r) => common(r.prompt, whole))) / CHARS_PER_TOKEN);
+		const record = { body, prompt: whole, total, cached, summary: isSummary(body) };
 		requests.push(record);
 		const error = (status, message) => {
 			response.writeHead(status, { "content-type": "application/json" });
@@ -51,11 +51,13 @@ export async function startMock(reply) {
 		});
 		send({ delta: {}, finish_reason: answer.finish ?? (calls.length > 0 ? "tool_calls" : "stop") });
 		const written = Math.ceil(JSON.stringify([answer.text ?? "", answer.reasoning ?? "", calls]).length / CHARS_PER_TOKEN);
+		// A test can report a long conversation without sending one.
+		const prompt = answer.tokens ? answer.tokens - written : total;
 		send(undefined, {
 			usage: {
-				prompt_tokens: total,
+				prompt_tokens: prompt,
 				completion_tokens: written,
-				total_tokens: total + written,
+				total_tokens: prompt + written,
 				prompt_tokens_details: { cached_tokens: record.cached },
 			},
 		});

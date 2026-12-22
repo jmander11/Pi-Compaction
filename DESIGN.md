@@ -110,7 +110,7 @@ objectives, constraints, directives and decisions are carried forward even when 
 | Nothing, or less than those 200 characters | Asked again, within the same two tries |
 | Cut off at its limit (16,384 tokens, reasoning included) | Never used. Asked once more with twice the limit, or at least a quarter more when the window is nearly full. This may exceed the `maxTokens` in pi's settings |
 | A passing failure: connection lost, 429, 5xx | Sent again after 2, 10 and 30 seconds |
-| The server says the prompt is too long | Messages are dropped from the end, see below |
+| The server says the prompt is too long | Messages are left out at the end, see below |
 | Anything else, also an error in the extension itself | The compaction is cancelled |
 
 A section counts as missing when it is empty, too; "(none)" is an answer, except for the objective. A compaction is never cancelled because
@@ -120,9 +120,14 @@ of the form alone: when the later tries bring nothing better, or fail, the earli
 File and code names that appear neither in the conversation nor in the working directory are marked `[unverified: name]`,
 with a note on what that means.
 
-**Room.** Pi normally leaves 16,384 tokens free. If the reply needs more room, messages are dropped from the end of the
-request, but only ones that stay in the conversation, so nothing is lost and the rest is still the cached beginning. With pi's
-default this frees up to about 20,000 tokens. A tool call and its results go together.
+**Room.** A request that ends before the last one did can cost the whole cache: a NInfer server continues only from the end of the last
+reply or request, and at 390,000 tokens it then reads for almost two minutes. So messages are left out only as the last resort. As the context
+fills up, first the reply gets less room, then the results that were never sent are cut to 4,000 characters together, then the reply gets as
+little as 4,096 tokens. The margin follows what is only estimated: 512 tokens and a quarter of it. With pi's reserve of 16,384 tokens a complete request
+always leaves the reply about 8,500 tokens or more, unless the last reply itself was so long that it ran into the reserve. Then messages are
+dropped from the end, but only ones that stay in the conversation, so nothing is lost. A tool call and its results go together. The instruction
+names what was left out as done; otherwise the summary calls that work still open. A test steps through the whole range at a window of
+409,600 tokens.
 
 **Reading it.** `/summary` and `alt+s` open a window with the summaries of the active branch, also those pi wrote. Pi runs commands and
 shortcuts of extensions at once, also during a turn, and its overlays take only the keyboard. The window reads the session and writes

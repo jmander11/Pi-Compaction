@@ -4,7 +4,7 @@ import { type Answer, askForSummary, type PromptUse, type Summary } from "./ask.
 import { collectFacts, DETAILS_KEY, ORIGIN_ENTRY, textHash } from "./facts.ts";
 import { renderSummary } from "./render.ts";
 import { evidenceOf, markUnverified } from "./summary.ts";
-import { conversation, type Item, lastReply, prepareEnd } from "./turn.ts";
+import { conversation, FEW_UNSENT_CHARS, type Item, lastReply, prepareEnd } from "./turn.ts";
 import { COMMAND, registerView, SHORTCUT } from "./view.ts";
 import { apply, dryRun, hasCacheMarks, sharedMessages, type Payload, WIRE_ENTRY, WireTracker } from "./wire.ts";
 
@@ -114,11 +114,11 @@ async function summarize(
 	const build = builder(ctx, model, all, options);
 	const known = await wire.delta(branch, model, build);
 	const ordinary = known?.built ?? (model.api === "openai-completions" ? await build(branch.length) : undefined);
-	const items = prepareEnd(all, model);
 	const answer = await askForSummary({
 		stream: (...args) => ctx.modelRegistry.streamSimple(...args),
 		model,
-		items,
+		items: prepareEnd(all, model),
+		fewer: prepareEnd(all, model, FEW_UNSENT_CHARS),
 		options,
 		focus: event.customInstructions?.trim() || undefined,
 		signal: event.signal,

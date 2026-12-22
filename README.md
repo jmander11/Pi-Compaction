@@ -30,6 +30,17 @@ arrow and page keys, go to older summaries with left and right, and close it wit
 
 If another extension changes requests before they are sent, load it before this one. Use only one compaction extension.
 
+### When pi compacts
+
+Pi compacts when fewer tokens than its reserve are free (`compaction.reserveTokens`, 16,384 by default). That is enough: the summary then has about
+8,500 tokens or more, and most need less than 3,500. A model that thinks a lot may need more. If its summary is cut off, it is asked for again
+with more room, and the server may then have to read the whole conversation again. 25,000 tokens leave room for the longest reply this extension
+asks for (16,384 tokens), at any window size:
+
+```
+"compaction": { "modelOverrides": { "provider/model": { "reserveTokens": 25000 } } }
+```
+
 ## What is not proven, and limits
 
 - **Summary quality compared with stock pi has not been measured.** The tools for it are in `eval/`.
