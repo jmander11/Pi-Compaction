@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
 import { sessionEntries } from "../eval/pi-rpc.mjs";
 import { isStockSummary, summaryText, textOf } from "./support/mock.mjs";
@@ -98,22 +100,19 @@ test("a cut inside a turn needs one request and keeps the turn's request", async
 	assert.match(entry.summary, /1\. Run the six steps of the migration\./);
 });
 
-test("the headers of other extensions go with the summary, but never to another server", async (t) => {
-	for (const place of ["before", "after"]) {
-		const { mock, start } = await setup(t, { [place]: [support("headers.ts")], reply: replies([]) });
-		const pi = start();
-		await pi.prompt("Go.");
-		await pi.prompt("Go on.");
-		await pi.send({ type: "compact" });
-		assert.deepEqual(mock.authorization, Array(3).fill("Bearer gateway-login"), place);
-		const text = JSON.stringify([sessionEntries(await pi.sessionFile()), pi.events, pi.stderr]);
-		assert.ok(!text.includes("gateway-login"), "the login is written nowhere");
-		await pi.prompt("And on.");
-		await pi.send({ type: "set_model", provider: "test", modelId: "other" });
-		await pi.send({ type: "compact" });
-		assert.equal(mock.requests.at(-1).body.model, "other");
-		assert.equal(mock.authorization.at(-1), "Bearer none", "another model's server does not get it");
-	}
+test("the summary logs in with what pi has for its model, never with an earlier request's headers", async (t) => {
+	const { mock, models, root, start } = await setup(t, { before: [support("headers.ts")], reply: replies([]) });
+	const token = join(root, "token");
+	writeFileSync(token, "token-1");
+	models.providers.test.headers = { "x-token": `!cat ${token}` };
+	const pi = start();
+	await pi.prompt("Go.");
+	await pi.prompt("Go on.");
+	writeFileSync(token, "token-2");
+	await pi.send({ type: "compact" });
+	const sent = mock.requests.map((r, i) => [r.summary, mock.headers[i]["x-token"], mock.headers[i].authorization]);
+	assert.deepEqual(sent.slice(0, 2), Array(2).fill([false, "token-1", "Bearer gateway-login"]));
+	assert.deepEqual(sent.slice(2), [[true, "token-2", "Bearer none"]]);
 });
 
 test("pi's timeout applies to the summary", async (t) => {

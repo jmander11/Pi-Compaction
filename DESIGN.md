@@ -41,9 +41,9 @@ writes the messages exactly as in an ordinary request.
   the last reply, which records it; changing it would change the cached prompt. Tools stay declared, and
   `tool_choice` is not touched. Only the reply limit and, for
   one server, a cache field are new. With other APIs than chat completions pi sets the limit, because it adds the budget for thinking.
-- **The same connection.** The headers of the last ordinary request are sent again as other extensions left them, for example a gateway's login, and
-  pi's timeouts apply. The headers stay in memory and go only to the model they were made for. So a `/compact` directly after a start or a change of the model
-  goes without them, and one after a login has expired fails until the next ordinary message.
+- **The same connection settings.** Pi's timeouts and retries for its provider apply. Headers that other extensions add in `before_provider_headers` are missing,
+  because pi offers no way to have them made for this request. Repeating those of an earlier request could send an outdated login, or, with a
+  routed (virtual) model, one provider's login to another.
 - **The cached conversation is left alone.** With chat completions the request carries `"ninfer": {"cache_write": false}`. A
   NInfer server then answers on a copy. Without it the summary turn would move the cached state behind the instruction, and after an
   aborted or failed compaction the next message would find nothing of the conversation in the cache. Other servers usually ignore

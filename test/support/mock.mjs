@@ -7,13 +7,14 @@ const CHARS_PER_TOKEN = 4;
 
 export async function startMock(reply) {
 	const requests = [];
-	const mock = { requests, reply, window: Number.POSITIVE_INFINITY, authorization: [], most: 0 };
+	const mock = { requests, reply, window: Number.POSITIVE_INFINITY, authorization: [], headers: [], most: 0 };
 	let open = 0;
 	const server = createServer(async (request, response) => {
 		let text = "";
 		for await (const part of request) text += part;
 		const body = JSON.parse(text);
 		mock.authorization.push(request.headers.authorization);
+		mock.headers.push(request.headers);
 		open += 1;
 		mock.most = Math.max(mock.most, open);
 		response.on("close", () => {

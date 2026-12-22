@@ -47,6 +47,8 @@ asks for (16,384 tokens), at any window size:
 - **Real server:** not tested yet.
 - Changes that other extensions make to requests are repeated only with OpenAI-style chat completions. With other APIs the summary still works, but
   such changes can cost the cache.
+- Headers that other extensions add to requests (`before_provider_headers`) are not sent with the summary. If a gateway needs such a header as its login, it
+  refuses the summary: the compaction is cancelled and the conversation stays as it is.
 - The user's requests are kept word for word only up to a limit: 40,000 characters in total, or about a tenth of the context window if that is
   less. Beyond it, the longest lose their middle, and with very many requests the oldest after the first are left out.
 
