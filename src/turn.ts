@@ -126,9 +126,12 @@ export function estimateTokens(messages: readonly Message[]): number {
 		}
 		newest = Math.max(newest, message.timestamp);
 	}
-	let chars = 0;
-	for (const message of messages.slice(from)) chars += charsOf(message);
-	return counted + Math.ceil(chars / CHARS_PER_TOKEN);
+	return counted + sizeOf(messages.slice(from));
+}
+
+/** An estimate from the text alone. A reply's reported usage includes the whole conversation before it. */
+export function sizeOf(messages: readonly Message[]): number {
+	return Math.ceil(messages.reduce((sum, message) => sum + charsOf(message), 0) / CHARS_PER_TOKEN);
 }
 
 function charsOf(message: Message): number {

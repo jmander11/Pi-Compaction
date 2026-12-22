@@ -205,6 +205,17 @@ test("a tool call or a wrong reply is corrected within the cached turn", async (
 	assert.equal(compactions(await pi.sessionFile()).length, 1);
 });
 
+test("a wrong reply is corrected in a nearly full context too", async (t) => {
+	const list = [{ calls: [["bash", { command: "echo no" }]] }, { text: "The work goes well." }, { text: summaryText("Written at last") }];
+	const { mock, start } = await setup(t, { window: 60_000, keep: 5_000, reply: replies([], () => list.shift()) });
+	const pi = start();
+	for (let i = 0; i < 6; i++) await pi.prompt(`Message ${i}: ${"word ".repeat(5_400)}`);
+	assert.equal(summaries(mock).length, 0);
+	await pi.send({ type: "compact" });
+	assert.equal(summaries(mock).length, 3);
+	assert.match(compactions(await pi.sessionFile())[0].summary, /Written at last/);
+});
+
 test("a reply cut off at its limit is asked for once more with a larger one", async (t) => {
 	const list = [{ text: summaryText(), finish: "length" }, { text: summaryText("The whole summary") }];
 	const { mock, start } = await setup(t, { maxTokens: 60_000, reply: replies([], () => list.shift()) });

@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { textOf } from "./facts.ts";
 import { parseSummary, renderPrompt } from "./summary.ts";
-import { describeStart, estimateTokens, fitting, type Item } from "./turn.ts";
+import { describeStart, estimateTokens, fitting, type Item, sizeOf } from "./turn.ts";
 import type { Payload, Streamer } from "./wire.ts";
 
 /** Tokens a reply may use at first, thinking included. Cut off, it is asked for once more with twice as many. */
@@ -81,7 +81,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let extra: Message[] = [];
 
 	for (;;) {
-		const own = estimateTokens(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus).length / 3.5);
+		const own = sizeOf(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus).length / 3.5);
 		const rooms = cutAt > 0 ? [2, 1.5, 1.25].map((times) => ({ reply: Math.ceil(cutAt * times), margin: 1_024 })) : ROOMS;
 		let items: Item[] | undefined;
 		let maxTokens = 0;
