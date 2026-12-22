@@ -15,7 +15,7 @@ import { parseAnswers, scoreAnswer } from "./score.mjs";
 
 const MIN_CACHED = 0.95;
 const SECTIONS = ["## Objective", "## Important Details", "## Work State", "## Next Move", "## Relevant Files", FACTS_HEADING];
-const PER_REPLY = ["messages", "max_tokens", "max_completion_tokens", "thinking_token_budget"];
+const PER_REPLY = ["messages", "max_tokens", "max_completion_tokens", "thinking_token_budget", "ninfer"];
 const USAGE = `Usage: node eval/live.mjs --url http://host:port/v1 --model NAME
   --key-env NAME    environment variable with the server's key; only this program sees it
   --context N       the server's context window (default 131072)

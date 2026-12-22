@@ -5,7 +5,7 @@ import { isStockSummary, summaryText, textOf } from "./support/mock.mjs";
 import { setup, support } from "./support/setup.mjs";
 
 const REQUESTS = "## User requests (verbatim, oldest first)";
-const PER_REPLY = ["messages", "max_tokens"];
+const PER_REPLY = ["messages", "max_tokens", "ninfer"];
 
 /** The summary request repeats the ordinary one before it exactly and only adds messages. */
 function assertExtends(summary, ordinary) {
@@ -293,6 +293,26 @@ test("a goal in the second message and one in the middle survive five compaction
 	assert.ok(textOf(summaries(mock).at(-1).body.messages[1]).includes(early));
 });
 
+test("the cached conversation is left alone, and a server that refuses the field is asked once without it", async (t) => {
+	let refuse = true;
+	const summary = (r) => (refuse && r.body.ninfer ? { status: 400, error: "Unrecognized request argument supplied: ninfer" } : { text: summaryText() });
+	const { mock, start } = await setup(t, { reply: replies([], summary) });
+	const pi = start();
+	await pi.prompt("Go.");
+	await pi.send({ type: "compact" });
+	assert.deepEqual(summaries(mock).map((r) => r.body.ninfer), [{ cache_write: false }, undefined]);
+	assertExtends(summaries(mock)[1], ordinary(mock).at(-1));
+	refuse = false;
+	await pi.prompt("Go on.");
+	await pi.send({ type: "compact" });
+	assert.deepEqual(summaries(mock).slice(2).map((r) => r.body.ninfer), [{ cache_write: false }]);
+	assert.ok(ordinary(mock).every((r) => !("ninfer" in r.body)));
+	mock.reply = (r) => (r.summary ? { status: 400, error: "bad request" } : { text: "ok" });
+	await pi.prompt("And on.");
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+	assert.equal(summaries(mock).length, 5, "a lasting refusal is repeated once");
+});
+
 test("passing failures are tried again", async (t) => {
 	const list = [{ status: 503 }, { text: "## Objective\n- cut", drop: true }, { text: summaryText() }];
 	const { mock, start } = await setup(t, { reply: replies([], () => list.shift()) });
@@ -353,7 +373,7 @@ test("a failed automatic compaction neither stops the run nor is repeated at eve
 	});
 	const pi = start();
 	await pi.prompt("Work.");
-	assert.equal(summaries(mock).length, 1);
+	assert.deepEqual(summaries(mock).map((r) => "ninfer" in r.body), [true, false]);
 	const file = await pi.sessionFile();
 	assert.equal(compactions(file).length, 0);
 	assert.equal(sessionEntries(file).findLast((e) => e.type === "message").message.content[0].text, "Done.");
@@ -406,6 +426,8 @@ test("an interrupted reply is replaced by a note, and an interrupted compaction 
 	while (summaries(mock).length < 1) await new Promise((resolve) => setTimeout(resolve, 20));
 	await pi.send({ type: "abort" });
 	await compacting;
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.equal(summaries(mock).length, 1, "no request follows an abort");
 	assert.equal(compactions(file).length, 0);
 	hang = false;
 	await pi.send({ type: "compact" });

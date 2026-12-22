@@ -33,6 +33,12 @@ const OVERFLOW_STEP_TOKENS = 8_192;
 const PROMPT_TOO_LONG = /exceed\w*\b.{0,40}\b(max[_ ]?context|context[_ ](length|window|size))/i;
 /** Times a reply that is no summary is corrected. */
 const MAX_CORRECTIONS = 2;
+/**
+ * Asks a NInfer server to answer on a copy of the cached conversation. Otherwise the summary turn
+ * moves the cached state behind the instruction, and after an aborted or failed compaction the next
+ * message finds nothing of the conversation. Other servers ignore the field or reject it.
+ */
+const APART = { ninfer: { cache_write: false } };
 /** Waits before a request that failed for a passing reason is sent again. */
 const RETRY_DELAYS_MS = (process.env["PI_COMPACTION_TEST_DELAYS_MS"] ?? "2000,10000,30000").split(",").map(Number);
 
@@ -79,6 +85,7 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 	let usage: Usage | undefined;
 	let prompt: PromptUse | undefined;
 	let extra: Message[] = [];
+	let apart = model.api === "openai-completions";
 
 	for (;;) {
 		const own = sizeOf(extra) + Math.ceil(renderPrompt("x".repeat(200), ask.focus, true).length / 3.5);
@@ -102,11 +109,15 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			content: [{ type: "text", text: renderPrompt(describeStart(items), ask.focus, items.some((item) => item.shortened)) }],
 			timestamp: Date.now(),
 		};
+		const onPayload = (payload: unknown) => {
+			const turn = withLimit(ask.finish(payload) ?? (payload as Payload), maxTokens);
+			return apart ? { ...turn, ...APART } : turn;
+		};
 		const reply = await ask
 			.stream(
 				model,
 				{ messages: [...messages, instruction, ...extra] },
-				{ ...ask.options, signal, maxTokens, onPayload: (payload) => withLimit(ask.finish(payload) ?? (payload as Payload), maxTokens) },
+				{ ...ask.options, signal, maxTokens, onPayload },
 			)
 			.result();
 		requests += 1;
@@ -117,8 +128,14 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 				dropped += OVERFLOW_STEP_TOKENS;
 				continue;
 			}
+			// The field may be the reason: a server can reject it, or have no room for a second copy.
+			const withField = apart;
+			apart = false;
 			const delay = RETRY_DELAYS_MS[failures];
-			if (ask.once || delay === undefined || !isRetryableAssistantError(reply)) return { failed: brief(reply) };
+			if (ask.once || delay === undefined || !isRetryableAssistantError(reply)) {
+				if (withField) continue;
+				return { failed: brief(reply) };
+			}
 			failures += 1;
 			ask.progress(`the request failed; trying again in ${Math.ceil(delay / 1000)} s`);
 			await sleep(delay, signal);
