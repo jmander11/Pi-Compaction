@@ -205,12 +205,9 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 				extra = [...extra, reply, userMessage(renderFollowUp(parsed.missing))];
 				continue;
 			}
-			if (parsed.headed) return used(parsed.summary);
-			if (earlier) return used(earlier.headed ? earlier.summary : parsed.summary);
+			if (parsed.headed || earlier) return used(parsed.summary);
 			earlier = parsed;
 		}
-		// Text beside a tool call is often only an announcement of it, so that needs a heading.
-		if (parsed?.headed) earlier = parsed;
 		if (corrections === (ask.once ? 1 : MAX_CORRECTIONS)) {
 			return giveUp(called ? "the model called a tool instead of writing the summary" : "the model wrote no summary");
 		}
