@@ -456,6 +456,27 @@ test("a full context is cut back only inside the messages that stay", async (t) 
 	assert.ok(removed.every((e) => accepted.some((m) => textOf(m) === textOf(e.message))));
 });
 
+test("a prompt that is refused again and again is given up, also with an unknown or wrong window", async (t) => {
+	for (const window of [0, 1_000_000]) {
+		const { mock, start } = await setup(t, { window: window || 100_000, keep: 12_000, before: [support("windowless.ts")], reply: replies([]) });
+		const env = { MOCK_URL: mock.url };
+		// Without a window pi compacts after every turn.
+		const settings = { compaction: { enabled: false, keepRecentTokens: 12_000 }, retry: { enabled: false } };
+		const pi = start({ model: window ? "test/mock" : "windowless/mock", env, settings });
+		for (let i = 0; i < 6; i++) await pi.prompt(`Message ${i}: ${"word ".repeat(2_000)}`);
+		const whole = ordinary(mock).at(-1).total;
+		mock.window = whole - 1_000;
+		await pi.send({ type: "compact" });
+		assert.ok(summaries(mock).length <= 4, `${window}: ${summaries(mock).length}`);
+		assert.equal(compactions(await pi.sessionFile()).length, 1);
+		for (let i = 0; i < 3; i++) await pi.prompt(`More ${i}: ${"word ".repeat(10_000)}`);
+		const before = summaries(mock).length;
+		mock.window = 1;
+		await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+		assert.ok(summaries(mock).length - before <= 6, `${window}: ${summaries(mock).length - before}`);
+	}
+});
+
 test("an interrupted reply is replaced by a note, and an interrupted compaction changes nothing", async (t) => {
 	let hang = false;
 	const { mock, start } = await setup(t, {

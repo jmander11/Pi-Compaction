@@ -33,8 +33,10 @@ const ROOMS = [
 	{ reply: 4_096, margin: 2_048 },
 	{ reply: 2_048, margin: 1_024 },
 ];
-/** How much is dropped from the end each time the server says the prompt is too long. */
+/** How much less is asked for after the server says that the prompt is too long. It doubles each time. */
 const OVERFLOW_STEP_TOKENS = 8_192;
+/** Times the prompt is sent again after that: each one can be a whole upload. */
+const MAX_OVERFLOWS = 5;
 /** Wordings of "the prompt is too long" that pi does not know, such as a gateway's copy of the server's text without its code. */
 const PROMPT_TOO_LONG = /exceed\w*\b.{0,40}\b(max[_ ]?context|context[_ ](length|window|size))/i;
 /** Times a reply that called a tool or says nothing is corrected. */
@@ -83,12 +85,13 @@ export interface PromptUse {
 
 export async function askForSummary(ask: Ask): Promise<Answer> {
 	const { model, signal } = ask;
-	const window = model.contextWindow > 0 ? model.contextWindow : Number.POSITIVE_INFINITY;
+	/** The room for prompt and reply. It shrinks when the server refuses a prompt that should have fitted. */
+	let window = model.contextWindow > 0 ? model.contextWindow : Number.POSITIVE_INFINITY;
 	const most = model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY;
 	let wanted = Math.min(REPLY_TOKENS, most);
 	/** The limit at which a reply was cut off; the second try needs more. */
 	let cutAt = 0;
-	let dropped = 0;
+	let overflows = 0;
 	let corrections = 0;
 	let failures = 0;
 	let requests = 0;
@@ -117,14 +120,14 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 			for (const items of [ask.items, ask.fewer]) {
 				const { counted, estimated } = tokensOf(items.map((item) => item.message));
 				const uncounted = estimated + sizeOf([instruct(items), ...extra]);
-				const left = window - dropped - counted - uncounted - Math.ceil(LEAST_MARGIN + uncounted * MARGIN_SHARE);
+				const left = window - counted - uncounted - Math.ceil(LEAST_MARGIN + uncounted * MARGIN_SHARE);
 				if (left >= Math.min(reply, wanted)) fitted ??= { items, maxTokens: Math.floor(Math.min(wanted, left)) };
 			}
 		}
 		for (const { reply, margin } of fitted ? [] : rooms) {
 			// The instruction is longest when all messages that stay are left out.
 			const longest = instruct(ask.items.filter((item) => !item.kept));
-			const room = window - margin - dropped - sizeOf([longest, ...extra]);
+			const room = window - margin - sizeOf([longest, ...extra]);
 			const items = fitting(ask.items, room - Math.min(reply, wanted));
 			if (!items) continue;
 			fitted = { items, maxTokens: Math.floor(Math.min(wanted, room - estimateTokens(items.map((item) => item.message)))) };
@@ -155,7 +158,11 @@ export async function askForSummary(ask: Ask): Promise<Answer> {
 		if (partial) return used(reply.stopReason === "stop" && !called ? withSections(partial, textOf(reply.content)) : partial.summary);
 		if (reply.stopReason === "error" || reply.stopReason === "aborted") {
 			if (isContextOverflow(reply, model.contextWindow) || PROMPT_TOO_LONG.test(reply.errorMessage ?? "")) {
-				dropped += OVERFLOW_STEP_TOKENS;
+				if (overflows === MAX_OVERFLOWS) return giveUp(brief(reply));
+				// The window is unknown or set too large: what was just refused is a better bound.
+				const refused = estimateTokens(messages) + sizeOf([instruction, ...extra]) + maxTokens;
+				window = Math.min(window, refused) - OVERFLOW_STEP_TOKENS * 2 ** overflows;
+				overflows += 1;
 				continue;
 			}
 			// The field may be the reason: a server can reject it, or have no room for a second copy.

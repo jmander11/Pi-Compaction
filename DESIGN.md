@@ -110,7 +110,7 @@ objectives, constraints, directives and decisions are carried forward even when 
 | Nothing, or less than those 200 characters | Asked again, within the same two tries |
 | Cut off at its limit (16,384 tokens, reasoning included) | Never used. Asked once more with twice the limit, or at least a quarter more when the window is nearly full. This may exceed the `maxTokens` in pi's settings |
 | A passing failure: connection lost, 429, 5xx | Sent again after 2, 10 and 30 seconds |
-| The server says the prompt is too long | Messages are left out at the end, see below |
+| The server says the prompt is too long | Asked for less, each time by more (8,192 tokens, then twice as many and so on), at most five times; at the end messages are left out, see below. This also covers a window that is unknown or set too large |
 | Anything else, also an error in the extension itself | The compaction is cancelled |
 
 A section counts as missing when it is empty, too; "(none)" is an answer, except for the objective. A compaction is never cancelled because
