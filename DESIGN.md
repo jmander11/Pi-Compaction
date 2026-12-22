@@ -92,7 +92,7 @@ After the model's text, the summary has these sections, written by code:
 
 `prompts/summarize.md` is exocortex's fork prompt with its template: Objective, Important Details, Work State
 (Completed, Active, Blocked), Next Move, Relevant Files. Its central rule is kept: an earlier summary is discarded, so its
-objectives, constraints, directives and decisions are carried forward even when nothing later mentions them. Added:
+objectives, constraints, directives and decisions are carried forward even when nothing later mentions them. Added or reworded:
 
 - the objective is the goal of the whole chat first, and the current request second, until the user changes it;
 - where the kept messages begin, and to include a fact when in doubt;
