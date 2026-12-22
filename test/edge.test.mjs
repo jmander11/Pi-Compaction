@@ -11,6 +11,35 @@ const SIZES = [385_000, 389_000, 391_000, 391_500, 392_000, 392_500, 393_000, 39
 /** Characters of the unanswered results. */
 const RESULTS = [[20], [49_000], [49_000, 49_000, 49_000]];
 
+test("only messages that stay are ever left out", async (t) => {
+	let next = [];
+	const { mock, start } = await setup(t, {
+		window: WINDOW,
+		keep: 1,
+		settings: { compaction: { enabled: false, keepRecentTokens: 1 }, retry: { enabled: false } },
+		reply: (request) => (request.summary ? { text: summaryText() } : (next.shift() ?? { text: "ok" })),
+	});
+	const pi = start();
+	// Only the last question and its reply stay. Before them is too much for a summary, two messages earlier would do.
+	next = [{ text: "one", tokens: 300_000 }, { text: "two", tokens: 408_300 }, { text: "three", tokens: 409_000 }];
+	for (const message of ["First.", "Second.", "Third."]) await pi.prompt(message);
+	await assert.rejects(pi.send({ type: "compact" }), /cancelled/i);
+	assert.equal(mock.requests.filter((request) => request.summary).length, 0, "the summary would not cover what is thrown away");
+	const notes = pi.events.filter((e) => e.method === "notify").map((e) => e.message);
+	assert.match(notes.at(-1), /no room left for a summary/);
+	// With a smaller second reply, leaving out what stays is enough.
+	await pi.send({ type: "new_session" });
+	next = [{ text: "one", tokens: 300_000 }, { text: "two", tokens: 390_000 }, { text: "three", tokens: 409_000 }];
+	for (const message of ["First.", "Second.", "Third."]) await pi.prompt(message);
+	await pi.send({ type: "compact" });
+	const [summary] = mock.requests.filter((request) => request.summary);
+	const sent = summary.body.messages.map(textOf);
+	assert.ok(sent.includes("two") && !sent.includes("three"));
+	const [entry] = sessionEntries(await pi.sessionFile()).filter((e) => e.type === "compaction");
+	const kept = sessionEntries(await pi.sessionFile()).find((e) => e.id === entry.firstKeptEntryId);
+	assert.notEqual(textOf(kept.message), "two");
+});
+
 test("missing sections are not asked for when that would leave messages out", async (t) => {
 	const partial = "## Objective\n- Port the parser\n\n## Next Move\n1. Test the lexer";
 	const call = [["bash", { command: "echo short" }]];
@@ -75,6 +104,8 @@ for (const thinking of ["off", "high"]) {
 					assert.ok(size + tokens + summary.body.max_tokens <= WINDOW, `${name}: ${tokens} + ${summary.body.max_tokens}`);
 					assert.doesNotMatch(instruction, /are not shown to you/, name);
 				}
+				// What is only estimated may turn out a fifth larger.
+				if (added.length > 1) assert.ok(size + 1.2 * (tokens + 1) + summary.body.max_tokens <= WINDOW, `${name}: no margin`);
 				assert.ok(summary.body.max_tokens >= REPLY, `${name}: ${summary.body.max_tokens}`);
 				if (size <= 400_000) assert.ok(added.length > 1, `${name}: messages were left out`);
 				if (size <= WINDOW - 16_384) assert.ok(summary.body.max_tokens >= 8_192, name);
