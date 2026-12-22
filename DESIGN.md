@@ -1,7 +1,7 @@
 # Pi-Compaction: design
 
-Status: implemented for pi 1.10.0 and tested against a mock server. It has not run with a real model yet, so the
-quality of its summaries is not known. 2026-12-22.
+Status: implemented for pi 1.10.0, tested against a mock server and, with made-up sessions, on one real server with one model (NInfer,
+DeepSeek-V4.1-Flash; numbers in the README). The quality of its summaries has not been compared with stock pi's. 2026-12-22.
 
 ## 1. What it does
 
@@ -193,7 +193,10 @@ turns, after a restart, with other extensions that rewrite requests, and after a
 a row; tool calls and wrong replies; cut-off replies; retries; lasting failures; refused and full contexts; user abort; `/tree`; model switch;
 tracked requests; the comparison runner from recording to report; the check of a real server (`eval/live.mjs`); and the summary window in pi's interactive mode.
 
-**Not tested:** a real server's cache, a real model, images, APIs other than `openai-completions`, routed (virtual) models, pi versions other than 1.10.0.
+**On a real server** (README, "Tested on a real server"): the cache up to a nearly full window of 409,600 tokens, failures, aborts, resuming and forking.
+
+**Not tested:** other servers and models, images, real answers from APIs other than `openai-completions`, routed (virtual) models, sessions of several
+days, pi versions other than 1.10.0.
 
 ## 9. Left for later
 

@@ -44,13 +44,42 @@ asks for (16,384 tokens), at any window size:
 ## What is not proven, and limits
 
 - **Summary quality compared with stock pi has not been measured.** The tools for it are in `eval/`.
-- **Real server:** not tested yet.
+- **Real server:** tested with one server, one model and made-up sessions only; see "Tested on a real server".
 - Changes that other extensions make to requests are repeated only with OpenAI-style chat completions. With other APIs the summary still works, but
   such changes can cost the cache.
 - Headers that other extensions add to requests (`before_provider_headers`) are not sent with the summary. If a gateway needs such a header as its login, it
   refuses the summary: the compaction is cancelled and the conversation stays as it is.
 - The user's requests are kept word for word only up to a limit: 40,000 characters in total, or about a tenth of the context window if that is
   less. Beyond it, the longest lose their middle, and with very many requests the oldest after the first are left out.
+
+## Tested on a real server
+
+On 22 December 2026, with pi 1.10.0, NInfer and DeepSeek-V4.1-Flash, a window of 409,600 tokens, thinking on and off. Faults found on the way were
+fixed, so most runs used an earlier version of that day; the first three rows are from the version published. "Cached" is what the server reported for the
+summary request. Other requests ran at the same time in some of the runs, which makes the times longer.
+
+| Check | Result |
+|---|---|
+| Window nearly full, pi compacts by itself, thinking on | 393,273 of 394,712 tokens cached, summary after 8.8 s |
+| Same session filled again; first summary stopped by the user, the next one right after it, thinking on | 392,291 of 398,510 tokens cached, first token after 1.9 s, summary after 21.9 s; the turn ended correctly; 9 of 10 questions about earlier facts right |
+| `eval/live.mjs`, thinking off and on, two compactions each | passed; 98.0% to 98.3% cached |
+| Window nearly full, thinking off | 392,127 of 398,090 tokens cached, first token after 1.9 s, summary after 6.5 s; 10 of 10 questions right |
+| Long working session, compacted twice by pi within a turn | 98.3% cached both times; the user waited 8.9 and 9.5 s; 30 of 30 questions about earlier facts right |
+| Compactions in total | 101, most in small sessions |
+| A section missing in the summary | 0 of 101 |
+| A tool call instead of the summary | 0 of 101 |
+| Asked again because of the form | 0 of 75 with the present rule |
+| "Wait for my approval" kept, and the agent waited | 5 of 5 |
+
+These also worked, each once or a few times: aborts; resuming and forking; compacting while a tool runs or the model writes; a changed thinking level; one
+automatic and one manual compaction through a gateway; and lost connections, 429, 5xx and cut-off replies during the summary, which a proxy in front of the
+server produced.
+
+The wrong answer was a value from finished work: the model had left it out of the first of the two summaries. Such details can be lost; the user's requests, the
+changed files and the last test results are kept by the program, not by the model.
+
+The request after a compaction reads the new, shorter context without the cache. With 45,000 tokens that took 12 s, and with 115,000 tokens of tool
+results that no request had sent before, 33 to 36 s.
 
 ## Tests
 
