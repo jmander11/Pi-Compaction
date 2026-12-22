@@ -54,7 +54,7 @@ asks for (16,384 tokens), at any window size:
 
 ## Tested on a real server
 
-On 22 December 2026, with pi 1.10.0, NInfer and DeepSeek-V4.1-Flash, a window of 409,600 tokens, thinking on and off. Faults found on the way were
+On 22 December 2026, with pi 1.10.0, NInfer and a reduced DeepSeek-V4.1-Flash (part of its experts left out, low-bit weights), a window of 409,600 tokens, thinking on and off. Faults found on the way were
 fixed, so most runs used an earlier version of that day; the first three rows are from the version published. "Cached" is what the server reported for the
 summary request. Other requests ran at the same time in some of the runs, which makes the times longer.
 
@@ -64,12 +64,16 @@ summary request. Other requests ran at the same time in some of the runs, which 
 | Same session filled again; first summary stopped by the user, the next one right after it, thinking on | 392,291 of 398,510 tokens cached, first token after 1.9 s, summary after 21.9 s; the turn ended correctly; 9 of 10 questions about earlier facts right |
 | `eval/live.mjs`, thinking off and on, two compactions each | passed; 98.0% to 98.3% cached |
 | Window nearly full, thinking off | 392,127 of 398,090 tokens cached, first token after 1.9 s, summary after 6.5 s; 10 of 10 questions right |
-| Long working session, compacted twice by pi within a turn | 98.3% cached both times; the user waited 8.9 and 9.5 s; 30 of 30 questions about earlier facts right |
+| Long working session, compacted twice by pi within a turn | 98.3% cached both times; the user waited 6.9 and 9.5 s; 30 of 30 questions about earlier facts right |
 | Compactions in total | 101, most in small sessions |
 | A section missing in the summary | 0 of 101 |
 | A tool call instead of the summary | 0 of 101 |
 | Asked again because of the form | 0 of 75 with the present rule |
 | "Wait for my approval" kept, and the agent waited | 5 of 5 |
+
+In 7 of the 101 compactions, all with earlier versions, the server had to read nearly the whole conversation again, up to 111 s before the first token. The
+two causes are fixed. It can still happen when the window is so full that messages have to be left out of the request. Three compactions of an unpublished
+variant are not counted.
 
 These also worked, each once or a few times: aborts; resuming and forking; compacting while a tool runs or the model writes; a changed thinking level; one
 automatic and one manual compaction through a gateway; and lost connections, 429, 5xx and cut-off replies during the summary, which a proxy in front of the
