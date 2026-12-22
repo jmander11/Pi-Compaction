@@ -40,6 +40,33 @@ test("only messages that stay are ever left out", async (t) => {
 	assert.notEqual(textOf(kept.message), "two");
 });
 
+test("after an aborted automatic compaction the next one continues the last request too", async (t) => {
+	let next = [];
+	let hang = true;
+	const { mock, start } = await setup(t, {
+		window: WINDOW,
+		keep: 13_000,
+		reply: (request) => (request.summary ? { text: hang ? "## Obj" : summaryText(), hang } : (next.shift() ?? { text: "ok" })),
+	});
+	const pi = start();
+	await pi.prompt("Hello.");
+	await pi.prompt(`Begin. ${"word ".repeat(2_500)}`);
+	next = [{ calls: [["bash", { command: "head -c 49000 /dev/zero | tr '\\0' a" }]], tokens: 388_300 }];
+	const turn = pi.prompt("Go on.");
+	const summaries = () => mock.requests.filter((request) => request.summary);
+	while (summaries().length < 1) await new Promise((resolve) => setTimeout(resolve, 20));
+	await pi.send({ type: "abort" });
+	await turn;
+	hang = false;
+	const before = mock.requests.findLast((request) => !request.summary).body.messages;
+	await pi.prompt("What did it say?");
+	const sent = summaries()[1].body.messages;
+	assert.deepEqual(sent.slice(0, before.length), before);
+	assert.ok(sent.some((message) => message.role === "tool" && textOf(message).includes("only this copy lacks its middle")));
+	assert.doesNotMatch(textOf(sent.at(-1)), /are not shown to you/);
+	assert.ok(JSON.stringify(mock.requests.at(-1).body.messages).includes("a".repeat(48_000)), "the result reaches the model whole");
+});
+
 test("missing sections are not asked for when that would leave messages out", async (t) => {
 	const partial = "## Objective\n- Port the parser\n\n## Next Move\n1. Test the lexer";
 	const call = [["bash", { command: "echo short" }]];

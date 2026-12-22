@@ -67,13 +67,15 @@ function isFinished(message: AssistantMessage): boolean {
  * Prepares the end of the conversation for the summary turn.
  * - Tool results and messages that were never sent stay in the conversation word for word after
  *   the compaction. Long ones are shortened here, since they are not cached and may be what
- *   filled the context.
+ *   filled the context. An interrupted reply without any content does not count as an answer to
+ *   them: it is what stays behind when the user stops a compaction in the middle of a turn.
  * - After a reply the user interrupted, which pi does not send, a short reply takes its place:
  *   the instruction would otherwise join the user's message, which is already cached.
  */
 export function prepareEnd(items: readonly Item[], model: Model<Api>, unsentChars = MAX_UNSENT_CHARS): Item[] {
 	const sent = items.findLastIndex(
-		({ message }) => message.role === "assistant" && (isFinished(message) || message.stopReason === "aborted"),
+		({ message }) =>
+			message.role === "assistant" && (isFinished(message) || (message.stopReason === "aborted" && message.content.length > 0)),
 	);
 	const unsent = items.slice(sent + 1).filter(({ message, kept }) => kept && isInput(message));
 	const share = Math.max(MIN_UNSENT_CHARS, Math.floor(unsentChars / Math.max(1, unsent.length)));
